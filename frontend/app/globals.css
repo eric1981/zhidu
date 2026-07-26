@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #faf7f2;
+  --color-paper-2: #f3ede2;
+  --color-ink: #1a1815;
+  --color-ink-2: #4a4642;
+  --color-ink-3: #8a847c;
+  --color-line: #e8e0d2;
+
+  /* 灵感: 活力橙 */
+  --color-spark: #e85d04;
+  --color-spark-soft: #fff2e6;
+
+  /* 商业洞察: 深绿 */
+  --color-mint: #2d6a4f;
+  --color-mint-soft: #e8f5ee;
+
+  /* 金句: 紫罗兰 */
+  --color-violet-soft: #f0e8ff;
+
+  --font-serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC",
+    "PingFang SC", serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  /* 强制亮色模式, 防止手机深色模式下浏览器自动反转未显式设色的文字 */
+  color-scheme: light;
+  --background: #faf7f2;
+  --foreground: #1a1815;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  background: var(--background, #faf7f2);
+  color: var(--foreground, #1a1815);
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "kern", "liga";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 兜底: 确保基础文字颜色在所有浏览器都能显示
+   (防止某些手机浏览器对 CSS 变量支持不完整) */
+.text-ink { color: #1a1815; color: var(--color-ink, #1a1815); }
+.text-ink-2 { color: #4a4642; color: var(--color-ink-2, #4a4642); }
+.text-ink-3 { color: #8a847c; color: var(--color-ink-3, #8a847c); }
+.text-spark { color: #e85d04; color: var(--color-spark, #e85d04); }
+.text-mint { color: #2d6a4f; color: var(--color-mint, #2d6a4f); }
+.bg-paper { background-color: #faf7f2; background-color: var(--color-paper, #faf7f2); }
+
+::selection {
+  background: #ffd9b3;
+  color: #1a1815;
+}
+
+/* 自定义滚动条 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d4c8b0;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b8a888;
+}
+
+/* 卡片渐变占位 */
+.paper-gradient {
+  background: linear-gradient(
+    135deg,
+    #fdf6e9 0%,
+    #f5e6d0 50%,
+    #ead4b3 100%
+  );
+}
+
+.paper-gradient-2 {
+  background: linear-gradient(135deg, #e8f5ee 0%, #d4ecdd 100%);
+}
+
+.paper-gradient-3 {
+  background: linear-gradient(135deg, #fff2e6 0%, #ffd9b3 100%);
+}
+
+/* 微纹理 */
+.grain::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.4'/%3E%3C/svg%3E");
+  opacity: 0.04;
+  mix-blend-mode: multiply;
+}
+
+@keyframes float-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-float-up {
+  animation: float-up 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    #ece4d4 25%,
+    #f5ede0 50%,
+    #ece4d4 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
