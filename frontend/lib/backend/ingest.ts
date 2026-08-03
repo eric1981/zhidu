@@ -22,6 +22,7 @@ import {
   fetchPaper,
   searchLatest,
   truncateForLlm,
+  downloadAndExtractPdf,
 } from './arxiv';
 import { buildMessages } from './prompts';
 import { generateInterpretation } from './llm';
@@ -156,6 +157,9 @@ export async function cmdAuto(): Promise<{
 /**
  * 拉取单篇论文 + 生成解读 + 写库.
  * 对应 Python process_one.
+ *
+ * 优化: metadata 优先从 DB 读 (cmdFetch 已入库), 避免重复请求 arxiv.
+ * 只下载 PDF (1 个 arxiv 请求). 仅当 DB 里没有这篇时才回退到 fetchPaper.
  */
 export async function processOne(
   arxivId: string,
@@ -163,22 +167,29 @@ export async function processOne(
 ): Promise<void> {
   try {
     await setStatus(arxivId, 'processing');
-    console.log(`[${arxivId}] 拉取论文...`);
-    const paper = await fetchPaper(arxivId);
 
-    // 更新 metadata (search_latest 不带 full_text, 这里补全)
-    const { full_text, ...meta } = paper;
-    void full_text;
-    await upsertPaper(meta as Paper);
-    // upsert 对新论文会置 status='pending', 这里重新标为 processing
-    // 否则前端轮询会误以为还在排队
-    await setStatus(arxivId, 'processing');
+    // 优先从 DB 读 metadata (cmdFetch 已入库), 避免重复请求 arxiv
+    let paperMeta = await getPaper(arxivId);
+    let full_text: string;
+    if (paperMeta) {
+      console.log(`[${arxivId}] 从 DB 读 metadata, 下载 PDF...`);
+      full_text = await downloadAndExtractPdf(paperMeta.pdf_url);
+    } else {
+      // DB 里没有 (极端情况, 比如单独调用 processOne): 回退到完整拉取
+      console.log(`[${arxivId}] DB 无记录, 完整拉取...`);
+      const full = await fetchPaper(arxivId);
+      const { full_text: ft, ...meta } = full;
+      full_text = ft;
+      paperMeta = meta as Paper;
+      await upsertPaper(meta as Paper);
+      await setStatus(arxivId, 'processing');
+    }
 
     console.log(`[${arxivId}] 生成解读...`);
     const cfg = await getConfig();
-    const body = truncateForLlm(paper.full_text, paper.abstract);
+    const body = truncateForLlm(full_text, paperMeta.abstract);
     const messages = buildMessages(
-      paper as unknown as Paper,
+      paperMeta,
       body,
       cfg.readerProfile,
       cfg.readerInterests

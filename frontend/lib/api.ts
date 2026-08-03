@@ -14,6 +14,9 @@ import {
   listUnread,
   listFinished,
   listReading,
+  countUnread,
+  countFinished,
+  countReading,
 } from "@/lib/backend/db";
 
 export interface FetchPapersOpts {
@@ -39,7 +42,8 @@ export async function fetchPapers(
     return { items: [], total: 0, limit, offset };
   }
   const items = await listPapers({
-    status: "done",
+    // 收藏时返回所有状态 (pending/processing/failed/done), 其他情况只看 done
+    status: opts.onlyFavorites ? null : "done",
     limit,
     offset,
     random: false,
@@ -82,4 +86,22 @@ export async function fetchFinished(limit: number, offset = 0): Promise<Paper[]>
 /** 获取在读（未读完）的论文 */
 export async function fetchReading(limit: number, offset = 0): Promise<Paper[]> {
   return listReading(limit, offset);
+}
+
+/** 未读论文总数 (推荐 tab 用) */
+export async function fetchUnreadCount(): Promise<number> {
+  await initDb().catch(() => {});
+  return countUnread();
+}
+
+/** 已读完论文总数 (已读 tab 用) */
+export async function fetchFinishedCount(): Promise<number> {
+  await initDb().catch(() => {});
+  return countFinished();
+}
+
+/** 在读论文总数 (在读 tab 用) */
+export async function fetchReadingCount(): Promise<number> {
+  await initDb().catch(() => {});
+  return countReading();
 }

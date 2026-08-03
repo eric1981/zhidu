@@ -131,12 +131,12 @@ const ARXIV_UA =
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// 全局节流: arxiv 要求 ≤1 req/3s, 留点余量到 3.5s
+// 全局节流: arxiv 要求 ≤1 req/3s, 留更多余量到 4s (2026 年 arxiv 限流变严)
 let _lastArxivCallTs = 0;
 async function throttleArxiv() {
   const now = Date.now();
   const elapsed = now - _lastArxivCallTs;
-  const minInterval = 3500;
+  const minInterval = 4000;
   if (elapsed < minInterval) {
     const wait = minInterval - elapsed;
     console.log(`[arxiv] 节流等待 ${wait}ms`);
@@ -145,13 +145,20 @@ async function throttleArxiv() {
   _lastArxivCallTs = Date.now();
 }
 
+// 429 退避间隔 (ms): 激进策略, 应对 2026 年 arxiv 限流误判
+const RETRY_BACKOFF_MS = [10000, 30000, 60000, 120000];
+
 /**
- * 调用 arxiv API, 遇 429 自动退避重试 (3s/6s/9s).
+ * 调用 arxiv API, 遇 429 自动退避重试 (10s/30s/60s/120s).
  * 返回 XML 文本.
+ *
+ * 注: arxiv metadata API 没有真正的 fallback 端点 (cn.arxiv.org 已变 301 跳转,
+ * xxx.itp.ac.cn 已挂, arxiv.org/api/query 是 302), 只能靠更长退避降低 429.
  */
 async function callArxivApi(url: string): Promise<string> {
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const maxAttempts = RETRY_BACKOFF_MS.length;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     await throttleArxiv();
     try {
       const res: HttpResponse = await CapacitorHttp.get({
@@ -162,16 +169,16 @@ async function callArxivApi(url: string): Promise<string> {
         readTimeout: 60000,
       });
       if (res.status === 429) {
-        // 优先读 Retry-After 头 (秒), 否则按 5/10/15s 退避
+        // 优先读 Retry-After 头 (秒), 否则用退避表
         const retryAfter = res.headers?.['Retry-After'] || res.headers?.['retry-after'];
-        let wait = 5000 * (attempt + 1);
+        let wait = RETRY_BACKOFF_MS[attempt];
         if (retryAfter) {
           const sec = Number(Array.isArray(retryAfter) ? retryAfter[0] : retryAfter);
           if (Number.isFinite(sec) && sec > 0) {
-            wait = sec * 1000 + 500; // 加 500ms 余量
+            wait = sec * 1000 + 1000; // 加 1s 余量
           }
         }
-        console.warn(`[arxiv] 429 限速, ${wait}ms 后重试 (${attempt + 1}/3) retry-after=${retryAfter}`);
+        console.warn(`[arxiv] 429 限速, ${wait}ms 后重试 (${attempt + 1}/${maxAttempts}) retry-after=${retryAfter}`);
         await sleep(wait);
         _lastArxivCallTs = 0; // 重置节流, 让下次 throttleArxiv 不再等待
         lastErr = new Error('arxiv API 限速 429, 请稍后再试');
@@ -186,7 +193,9 @@ async function callArxivApi(url: string): Promise<string> {
       const msg = e instanceof Error ? e.message : String(e);
       // 非限速错误不重试
       if (!/429|timeout|TIMEDOUT/i.test(msg)) throw e;
-      await sleep(2000 * (attempt + 1));
+      const wait = RETRY_BACKOFF_MS[attempt] || 120000;
+      console.warn(`[arxiv] 异常 ${msg}, ${wait}ms 后重试 (${attempt + 1}/${maxAttempts})`);
+      await sleep(wait);
     }
   }
   throw lastErr instanceof Error
@@ -274,48 +283,87 @@ export async function fetchMeta(arxivId: string): Promise<ArxivPaperMeta> {
 }
 
 /**
+ * 从 PDF URL 提取 arxiv id (用于构造 fallback URL).
+ * 输入示例: https://arxiv.org/pdf/2401.12345 或 https://export.arxiv.org/pdf/2401.12345v2.pdf
+ */
+function extractArxivIdFromPdfUrl(url: string): string | null {
+  const m = url.match(/\/pdf\/([^?#/]+?)(?:\.pdf)?(?:[?#].*)?$/);
+  return m ? m[1] : null;
+}
+
+/**
+ * 构造 PDF 下载的候选 URL 列表 (双域名 fallback).
+ * arxiv.org 和 export.arxiv.org 走不同 Fastly CDN 节点, 限流阈值独立.
+ */
+function getPdfFallbackUrls(pdfUrl: string): string[] {
+  const urls = [pdfUrl];
+  const id = extractArxivIdFromPdfUrl(pdfUrl);
+  if (id) {
+    if (pdfUrl.includes('export.arxiv.org')) {
+      urls.push(`https://arxiv.org/pdf/${id}`);
+    } else {
+      urls.push(`https://export.arxiv.org/pdf/${id}`);
+    }
+  }
+  return urls;
+}
+
+/**
  * 下载 PDF 并用 pdfjs-dist 提取文本.
  * 对应 Python _download_pdf + _extract_text_from_pdf.
+ *
+ * 双域名 fallback: 主 URL 失败 (429/超时/5xx) 时切换到备用域名.
+ * 每个域名最多重试 2 次, 退避 5/15s.
  */
 export async function downloadAndExtractPdf(
   pdfUrl: string
 ): Promise<string> {
-  console.log(`[fetch] 下载 PDF: ${pdfUrl}`);
+  const fallbackUrls = getPdfFallbackUrls(pdfUrl);
+  console.log(`[fetch] 下载 PDF: ${pdfUrl} (fallback: ${fallbackUrls.length} 个 URL)`);
 
-  // CapacitorHttp 下载二进制: responseType='blob' 会返回 base64 字符串
-  let attempts = 3;
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    try {
-      await throttleArxiv();
-      const res: HttpResponse = await CapacitorHttp.get({
-        url: pdfUrl,
-        headers: { 'User-Agent': ARXIV_UA },
-        responseType: 'blob',
-        connectTimeout: 15000,
-        readTimeout: 300000,
-      });
-      if (res.status === 429) {
-        await sleep(3000 * (attempt + 1));
-        throw new Error('PDF 下载被限速 429');
+  for (let urlIdx = 0; urlIdx < fallbackUrls.length; urlIdx++) {
+    const url = fallbackUrls[urlIdx];
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        await throttleArxiv();
+        const res: HttpResponse = await CapacitorHttp.get({
+          url,
+          headers: { 'User-Agent': ARXIV_UA },
+          responseType: 'blob',
+          connectTimeout: 15000,
+          readTimeout: 300000,
+        });
+        if (res.status === 429) {
+          const wait = 5000 * (attempt + 1) * (urlIdx + 1); // 5/10/10/20s
+          console.warn(`[fetch] PDF ${url} 429, ${wait}ms 后重试`);
+          await sleep(wait);
+          _lastArxivCallTs = 0;
+          throw new Error('PDF 下载被限速 429');
+        }
+        if (res.status >= 400) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        // blob 模式下 res.data 是 base64 字符串
+        const b64 = typeof res.data === 'string' ? res.data : '';
+        if (!b64) {
+          throw new Error('PDF 返回内容为空');
+        }
+        const bytes = base64ToBytes(b64);
+        const text = await extractTextFromPdfBytes(bytes);
+        return cleanPdfText(text);
+      } catch (e) {
+        lastErr = e;
+        console.warn(`[fetch] PDF 下载失败 url=${url} attempt ${attempt + 1}/${maxAttempts}:`, e);
       }
-      if (res.status >= 400) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      // blob 模式下 res.data 是 base64 字符串
-      const b64 = typeof res.data === 'string' ? res.data : '';
-      if (!b64) {
-        throw new Error('PDF 返回内容为空');
-      }
-      const bytes = base64ToBytes(b64);
-      const text = await extractTextFromPdfBytes(bytes);
-      return cleanPdfText(text);
-    } catch (e) {
-      lastErr = e;
-      console.warn(`[fetch] 下载失败 attempt ${attempt + 1}/${attempts}:`, e);
+    }
+    // 当前 URL 重试耗尽, 切到下一个 fallback URL
+    if (urlIdx < fallbackUrls.length - 1) {
+      console.log(`[fetch] 切换到 fallback URL: ${fallbackUrls[urlIdx + 1]}`);
     }
   }
-  throw new Error(`PDF 下载重试 ${attempts} 次仍失败: ${String(lastErr)}`);
+  throw new Error(`PDF 下载全部失败 (尝试 ${fallbackUrls.length} 个域名): ${String(lastErr)}`);
 }
 
 /**

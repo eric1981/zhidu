@@ -5,7 +5,15 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import PaperCard from "@/components/PaperCard";
 import LoadMore from "@/components/LoadMore";
-import { fetchUnread, fetchFinished, fetchReading, fetchPapers } from "@/lib/api";
+import {
+  fetchUnread,
+  fetchFinished,
+  fetchReading,
+  fetchPapers,
+  fetchUnreadCount,
+  fetchFinishedCount,
+  fetchReadingCount,
+} from "@/lib/api";
 import { hasApiKey } from "@/lib/backend/config";
 import { initDb } from "@/lib/backend/db";
 import { cmdAuto } from "@/lib/backend/ingest";
@@ -53,17 +61,26 @@ export default function HomePage() {
         return;
       }
       if (feedTab === "recommend") {
-        const items = await fetchUnread(INITIAL_PAGE_SIZE, true);
+        const [items, n] = await Promise.all([
+          fetchUnread(INITIAL_PAGE_SIZE, true),
+          fetchUnreadCount(),
+        ]);
         setPapers(items);
-        setTotal(items.length);
+        setTotal(n);
       } else if (feedTab === "reading") {
-        const items = await fetchReading(INITIAL_PAGE_SIZE);
+        const [items, n] = await Promise.all([
+          fetchReading(INITIAL_PAGE_SIZE),
+          fetchReadingCount(),
+        ]);
         setPapers(items);
-        setTotal(items.length);
+        setTotal(n);
       } else if (feedTab === "finished") {
-        const items = await fetchFinished(INITIAL_PAGE_SIZE);
+        const [items, n] = await Promise.all([
+          fetchFinished(INITIAL_PAGE_SIZE),
+          fetchFinishedCount(),
+        ]);
         setPapers(items);
-        setTotal(items.length);
+        setTotal(n);
       }
       setError(null);
     } catch (e) {

@@ -439,6 +439,18 @@ export async function listUnread(limit = 10, random = false): Promise<Paper[]> {
   return rows.map((r) => rowToPaper(r) as Paper);
 }
 
+/** 未读论文总数 (与 listUnread 同条件) */
+export async function countUnread(): Promise<number> {
+  const conn = await initDb();
+  const res = await conn.query(
+    `SELECT COUNT(*) AS c FROM papers p
+     LEFT JOIN reading_progress rp ON p.arxiv_id = rp.arxiv_id
+     WHERE rp.arxiv_id IS NULL AND (p.status = 'done' OR (p.status = 'failed' AND p.interpretation IS NOT NULL AND p.interpretation != ''))`
+  );
+  const row = (res.values?.[0] as { c?: number }) ?? {};
+  return Number(row.c ?? 0);
+}
+
 /** 获取已读完的论文 */
 export async function listFinished(limit = 20, offset = 0): Promise<Paper[]> {
   const conn = await initDb();
@@ -454,6 +466,18 @@ export async function listFinished(limit = 20, offset = 0): Promise<Paper[]> {
   return rows.map((r) => rowToPaper(r) as Paper);
 }
 
+/** 已读完论文总数 (与 listFinished 同条件) */
+export async function countFinished(): Promise<number> {
+  const conn = await initDb();
+  const res = await conn.query(
+    `SELECT COUNT(*) AS c FROM papers p
+     INNER JOIN reading_progress rp ON p.arxiv_id = rp.arxiv_id
+     WHERE rp.finished = 1 AND (p.status = 'done' OR (p.status = 'failed' AND p.interpretation IS NOT NULL AND p.interpretation != ''))`
+  );
+  const row = (res.values?.[0] as { c?: number }) ?? {};
+  return Number(row.c ?? 0);
+}
+
 /** 获取在读（未读完）的论文 */
 export async function listReading(limit = 20, offset = 0): Promise<Paper[]> {
   const conn = await initDb();
@@ -467,4 +491,16 @@ export async function listReading(limit = 20, offset = 0): Promise<Paper[]> {
   );
   const rows = (res.values || []) as PaperRow[];
   return rows.map((r) => rowToPaper(r) as Paper);
+}
+
+/** 在读论文总数 (与 listReading 同条件) */
+export async function countReading(): Promise<number> {
+  const conn = await initDb();
+  const res = await conn.query(
+    `SELECT COUNT(*) AS c FROM papers p
+     INNER JOIN reading_progress rp ON p.arxiv_id = rp.arxiv_id
+     WHERE rp.finished = 0 AND (p.status = 'done' OR (p.status = 'failed' AND p.interpretation IS NOT NULL AND p.interpretation != ''))`
+  );
+  const row = (res.values?.[0] as { c?: number }) ?? {};
+  return Number(row.c ?? 0);
 }

@@ -33,6 +33,11 @@ export default function SettingsPage() {
   );
   const [readerProfileInput, setReaderProfileInput] = useState("");
   const [readerInterestsInput, setReaderInterestsInput] = useState("");
+  // 真后台任务
+  const [bgFetchEnabled, setBgFetchEnabled] = useState(true);
+  const [bgFetchIntervalMin, setBgFetchIntervalMin] = useState(360);
+  const [autoInterpretOnFg, setAutoInterpretOnFg] = useState(true);
+  const [bgFetchStatus, setBgFetchStatus] = useState<string>("");
 
   // 统计
   const [doneCount, setDoneCount] = useState<number | null>(null);
@@ -60,6 +65,25 @@ export default function SettingsPage() {
       setScheduleEnabled(cfg.scheduleEnabled);
       setReaderProfileInput(cfg.readerProfile || "");
       setReaderInterestsInput(cfg.readerInterests || "");
+      setBgFetchEnabled(cfg.backgroundFetchEnabled);
+      setBgFetchIntervalMin(cfg.backgroundFetchIntervalMin);
+      setAutoInterpretOnFg(cfg.autoInterpretOnForeground);
+
+      // 加载后台任务状态
+      try {
+        const { getBackgroundFetchStatus } = await import("@/lib/backend/backgroundTask");
+        const st = await getBackgroundFetchStatus();
+        if (!st.available) {
+          setBgFetchStatus("系统限制");
+        } else if (st.registered) {
+          const t = st.lastRunTs ? new Date(st.lastRunTs).toLocaleString("zh-CN") : "—";
+          setBgFetchStatus(`已注册 · 上次: ${t} · ${st.lastResult || "—"}`);
+        } else {
+          setBgFetchStatus("未注册");
+        }
+      } catch {
+        setBgFetchStatus("查询失败");
+      }
 
       try {
         await initDb();
@@ -108,7 +132,21 @@ export default function SettingsPage() {
         scheduleEnabled,
         readerProfile: readerProfileInput,
         readerInterests: readerInterestsInput,
+        backgroundFetchEnabled: bgFetchEnabled,
+        backgroundFetchIntervalMin: Number(bgFetchIntervalMin) || 360,
+        autoInterpretOnForeground: autoInterpretOnFg,
       });
+      // 保存后同步注册/取消后台任务
+      try {
+        const { registerBackgroundFetch, unregisterBackgroundFetch } = await import("@/lib/backend/backgroundTask");
+        if (bgFetchEnabled) {
+          await registerBackgroundFetch(Number(bgFetchIntervalMin) || 360);
+        } else {
+          await unregisterBackgroundFetch();
+        }
+      } catch (e) {
+        console.warn("[settings] 同步后台任务失败:", e);
+      }
       setSavedMsg("已保存");
     } catch (e) {
       setSavedMsg(
@@ -356,6 +394,63 @@ export default function SettingsPage() {
               className="w-full mt-1 px-3 py-2 rounded-lg border border-line bg-white text-ink text-sm focus:outline-none focus:border-spark resize-none"
             />
           </label>
+        </section>
+
+        {/* 真后台任务 */}
+        <section className="space-y-4">
+          <h2 className="font-serif text-2xl font-medium text-ink">
+            真后台任务
+          </h2>
+          <p className="text-xs text-ink-3 leading-relaxed">
+            App 关闭后仍能按间隔自动拉取新论文入库 (仅 metadata, 不跑 LLM 解读).
+            解读会在你打开 App 时自动触发. Android 最小间隔 15 分钟.
+          </p>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={bgFetchEnabled}
+              onChange={(e) => setBgFetchEnabled(e.target.checked)}
+              className="w-4 h-4 accent-spark"
+            />
+            <span className="text-sm text-ink-2">启用后台拉新</span>
+          </label>
+          <label className="block">
+            <span className="text-xs text-ink-3 uppercase tracking-wider">
+              间隔
+            </span>
+            <select
+              value={bgFetchIntervalMin}
+              onChange={(e) => setBgFetchIntervalMin(Number(e.target.value))}
+              className="mt-1 w-full px-4 py-2.5 rounded-lg border border-line bg-white text-ink text-sm focus:outline-none focus:border-spark"
+            >
+              <option value={15}>15 分钟</option>
+              <option value={60}>1 小时</option>
+              <option value={180}>3 小时</option>
+              <option value={360}>6 小时 (默认)</option>
+              <option value={720}>12 小时</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-3">
+            <input
+              type="checkbox"
+              checked={autoInterpretOnFg}
+              onChange={(e) => setAutoInterpretOnFg(e.target.checked)}
+              className="w-4 h-4 accent-spark"
+            />
+            <span className="text-sm text-ink-2">
+              回到 App 时自动解读 pending (无需手动点)
+            </span>
+          </label>
+          <div className="text-xs text-ink-3 pt-2">
+            <p>后台状态: {bgFetchStatus || "查询中..."}</p>
+          </div>
+          <div className="text-xs text-spark/80 bg-spark/5 rounded-lg p-3 leading-relaxed">
+            <p className="font-medium mb-1">⚠️ 国产手机必需设置</p>
+            <p>为保证后台不被杀, 请到系统设置 → 应用管理 → 纸读:</p>
+            <p>· 小米: 省电策略设为"无限制" + 开"自启动"</p>
+            <p>· 华为: 启动管理 → 手动管理 → 全开</p>
+            <p>· OPPO/vivo: 开"自启动"+"后台弹出界面"</p>
+          </div>
         </section>
 
         {/* 定时调度 */}
