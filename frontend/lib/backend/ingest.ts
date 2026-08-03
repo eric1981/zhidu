@@ -27,9 +27,17 @@ import {
 import { buildMessages } from './prompts';
 import { generateInterpretation } from './llm';
 import { getConfig } from './config';
+import { Preferences } from '@capacitor/preferences';
 import type { Paper } from '@/lib/types';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---- 自动抓取 meta 的前置检查 (防止频繁抓取 + 积压) ----
+const KEY_LAST_FETCH_META = 'last_fetch_meta_ts';
+// 距上次抓取 meta < 此值则跳过 (30 分钟)
+const FETCH_META_MIN_INTERVAL_MS = 30 * 60 * 1000;
+// pending 积压 >= 此值则跳过抓取, 优先解读现有积压
+const FETCH_META_BACKLOG_THRESHOLD = 20;
 
 /**
  * 拉最新论文入库 (只 metadata, 不下载 PDF)
@@ -66,40 +74,104 @@ export async function cmdFetch(): Promise<{ newCount: number; total: number }> {
 }
 
 /**
+ * 自动抓取 meta 的前置检查 + 执行.
+ *
+ * 规则 (任一命中即跳过抓取):
+ * 1. 距上次抓取 meta < 30 分钟 — 防止 app 频繁打开/前后台切换时重复抓
+ * 2. pending (待解读) 积压 >= 20 篇 — 优先解读现有积压, 不继续堆 meta
+ *
+ * 用于: cmdAuto / 后台任务 / 启动补跑等自动场景.
+ * 用户手动点"拉取"应直接调 cmdFetch, 不受此限制.
+ */
+export async function maybeFetchMeta(): Promise<{
+  skipped: boolean;
+  reason?: string;
+  newCount: number;
+  total: number;
+}> {
+  // 1. 时间间隔检查
+  const { value: lastTsStr } = await Preferences.get({ key: KEY_LAST_FETCH_META });
+  const lastTs = Number(lastTsStr);
+  const elapsed = Date.now() - (Number.isFinite(lastTs) && lastTs > 0 ? lastTs : 0);
+  if (elapsed < FETCH_META_MIN_INTERVAL_MS) {
+    const mins = Math.round(elapsed / 60000);
+    const reason = `距上次抓取 ${mins} 分钟 (< ${FETCH_META_MIN_INTERVAL_MS / 60000} 分钟), 跳过`;
+    console.log(`[fetch] ${reason}`);
+    return { skipped: true, reason, newCount: 0, total: 0 };
+  }
+
+  // 2. 积压检查
+  const pendingCount = await countPapers('pending');
+  if (pendingCount >= FETCH_META_BACKLOG_THRESHOLD) {
+    const reason = `积压 ${pendingCount} 篇待解读 (>= ${FETCH_META_BACKLOG_THRESHOLD}), 跳过抓取, 优先解读`;
+    console.log(`[fetch] ${reason}`);
+    // 首次跳过时记时间戳 (若已存在则保留, 让 30 分钟倒计时继续).
+    // 不刷新已有时间戳: 避免每次跳过都重置倒计时 → 永远到不了 30 分钟 → 永远不抓取.
+    // 记首次时间戳: 避免没有时间戳时每次打开都通过时间检查又进入积压跳过的循环 (原震荡根因).
+    if (!lastTsStr) {
+      await Preferences.set({ key: KEY_LAST_FETCH_META, value: String(Date.now()) });
+    }
+    return { skipped: true, reason, newCount: 0, total: 0 };
+  }
+
+  // 3. 执行抓取
+  const result = await cmdFetch();
+  await Preferences.set({ key: KEY_LAST_FETCH_META, value: String(Date.now()) });
+  return { skipped: false, newCount: result.newCount, total: result.total };
+}
+
+/**
  * 为 pending 论文生成解读.
  * 对应 Python cmd_interpret.
  * per-paper 容错: 单篇失败不中断, 最终返回统计.
+ *
+ * 用 _interpretRunning 锁防重叠: cmdAuto / 前台消化 maybeAutoInterpret /
+ * 设置页手动触发, 都通过这个锁互斥, 避免同时跑两份 cmdInterpret.
  */
+let _interpretRunning = false;
+export function isInterpretRunning(): boolean {
+  return _interpretRunning;
+}
+
 export async function cmdInterpret(limit = 10): Promise<{
   total: number;
   success: number;
   failed: number;
   errors: string[];
 }> {
-  await initDb();
-  const pending = await listPending(limit);
-  if (pending.length === 0) {
-    console.log('没有待解读的论文');
+  if (_interpretRunning) {
+    console.log('[interpret] 已在跑, 跳过');
     return { total: 0, success: 0, failed: 0, errors: [] };
   }
-  console.log(`开始解读 ${pending.length} 篇...`);
-  let success = 0;
-  let failed = 0;
-  const errors: string[] = [];
-  for (const p of pending) {
-    try {
-      await processOne(p.arxiv_id);
-      success += 1;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      errors.push(`[${p.arxiv_id}] ${msg}`);
-      failed += 1;
-      console.error(`[${p.arxiv_id}] 解读失败:`, msg);
+  _interpretRunning = true;
+  try {
+    await initDb();
+    const pending = await listPending(limit);
+    if (pending.length === 0) {
+      console.log('没有待解读的论文');
+      return { total: 0, success: 0, failed: 0, errors: [] };
     }
-    await sleep(3500); // arxiv 要求 ≤1 req/3s
+    console.log(`开始解读 ${pending.length} 篇...`);
+    let success = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    for (const p of pending) {
+      try {
+        await processOne(p.arxiv_id);
+        success += 1;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        errors.push(`[${p.arxiv_id}] ${msg}`);
+        failed += 1;
+        console.error(`[${p.arxiv_id}] 解读失败:`, msg);
+      }
+      await sleep(3500); // arxiv 要求 ≤1 req/3s
+    }
+    console.log(`解读完成: 成功 ${success}, 失败 ${failed}`);
+    return { total: pending.length, success, failed, errors };
+  } finally {
+    _interpretRunning = false;
   }
-  console.log(`解读完成: 成功 ${success}, 失败 ${failed}`);
-  return { total: pending.length, success, failed, errors };
 }
 
 /**
@@ -117,7 +189,13 @@ export async function cmdAuto(): Promise<{
   const before = await countPapers('done');
   console.log(`[auto] 开始, 当前已解读 ${before} 篇`);
 
-  const fetchResult = await cmdFetch();
+  // fetch 阶段: 带积压 + 间隔检查 (跳过时 newCount=0, 不影响后续 interpret)
+  const fetchResult = await maybeFetchMeta();
+  if (fetchResult.skipped) {
+    console.log(`[auto] 抓取跳过: ${fetchResult.reason}`);
+  }
+
+  // interpret 阶段: 无论如何都跑 (即使 fetch 跳过, 也要解读积压的 pending)
   const pending = await listPending(10);
   console.log(`[auto] 待解读 ${pending.length} 篇`);
 

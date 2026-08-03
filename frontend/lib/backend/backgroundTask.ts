@@ -9,9 +9,9 @@
  *  - WebView 依赖 (app 被 kill 后 JS 不执行)
  *  - LLM 长任务在后台不可靠
  */
-import { BackgroundTask, BackgroundTaskResult, BackgroundTaskStatus } from '@capgo/capacitor-background-task';
+import { BackgroundTask, BackgroundTaskResult, BackgroundTaskStatus, NativeBackgroundTask } from '@capgo/capacitor-background-task';
 import { Preferences } from '@capacitor/preferences';
-import { cmdFetch } from './ingest';
+import { maybeFetchMeta } from './ingest';
 
 const TASK_NAME = 'zhidu-bg-fetch';
 const KEY_LAST_BG_FETCH = 'last_bg_fetch_ts';
@@ -31,7 +31,7 @@ async function setLastBgFetch(ts: number, result: string): Promise<void> {
   await Preferences.set({ key: KEY_LAST_BG_RESULT, value: result });
 }
 
-/** 定义后台任务回调 (全局作用域调用一次). 只调 cmdFetch, 不跑 LLM. */
+/** 定义后台任务回调 (全局作用域调用一次). 只抓 meta, 不跑 LLM. 带积压+间隔检查. */
 export function defineBackgroundFetchTask(): void {
   if (_taskDefined) return;
   _taskDefined = true;
@@ -39,14 +39,16 @@ export function defineBackgroundFetchTask(): void {
   BackgroundTask.defineTask(TASK_NAME, async (event) => {
     console.log(`[bgTask] 后台任务触发: taskId=${event.taskId} test=${event.test ?? false}`);
     try {
-      const r = await cmdFetch();
-      const msg = `新增 ${r.newCount} 篇 (共 ${r.total})`;
-      console.log(`[bgTask] cmdFetch 完成: ${msg}`);
+      const r = await maybeFetchMeta();
+      const msg = r.skipped
+        ? `跳过: ${r.reason}`
+        : `新增 ${r.newCount} 篇 (共 ${r.total})`;
+      console.log(`[bgTask] ${msg}`);
       await setLastBgFetch(Date.now(), msg);
       return BackgroundTaskResult.Success;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      console.error('[bgTask] cmdFetch 失败:', msg);
+      console.error('[bgTask] 抓取失败:', msg);
       await setLastBgFetch(Date.now(), `失败: ${msg}`);
       return BackgroundTaskResult.Failed;
     }
@@ -148,12 +150,20 @@ export async function handlePendingTaskRuns(): Promise<void> {
     console.log(`[bgTask] 有 ${pending.length} 个 pending task runs, 补跑`);
     for (const task of pending) {
       try {
-        const r = await cmdFetch();
-        const msg = `新增 ${r.newCount} 篇 (共 ${r.total})`;
+        const r = await maybeFetchMeta();
+        const msg = r.skipped
+          ? `跳过: ${r.reason}`
+          : `新增 ${r.newCount} 篇 (共 ${r.total})`;
         await setLastBgFetch(Date.now(), msg);
-        await BackgroundTask.finish(BackgroundTaskResult.Success);
+        await NativeBackgroundTask.finish({
+          taskId: task.taskId,
+          result: BackgroundTaskResult.Success,
+        });
       } catch (e) {
-        await BackgroundTask.finish(BackgroundTaskResult.Failed);
+        await NativeBackgroundTask.finish({
+          taskId: task.taskId,
+          result: BackgroundTaskResult.Failed,
+        });
       }
     }
   } catch {

@@ -118,6 +118,7 @@ function PaperDetailContent() {
   async function handleReinterpret() {
     if (!paper || reinterpretting) return;
     if (!confirm("重新解读会覆盖现有解读, 确定吗?")) return;
+    const origPaper = paper; // 闭包保留原值, 失败回滚用
     setReinterpreting(true);
     // 立即更新 UI 显示"解读中"
     setPaper({ ...paper, status: "processing", interpretation: null });
@@ -126,11 +127,21 @@ function PaperDetailContent() {
       // 重新加载论文
       const updated = await fetchPaper(paper.arxiv_id);
       setPaper(updated);
+      setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "重新解读失败");
-      // 恢复原状态
-      const orig = await fetchPaper(paper.arxiv_id);
-      setPaper(orig);
+      const msg = e instanceof Error ? e.message : "重新解读失败";
+      setError(msg);
+      // processOne 失败时把 DB status 改成了 'failed', 但旧 interpretation 还在 DB 里没被清
+      // 恢复 status 回 'done' 让 UI 能重新显示旧解读
+      try {
+        const { setStatus } = await import("@/lib/backend/db");
+        await setStatus(origPaper.arxiv_id, "done");
+        const restored = await fetchPaper(origPaper.arxiv_id);
+        setPaper(restored);
+      } catch {
+        // DB 恢复也失败时, 用闭包里的 origPaper 兜底
+        setPaper(origPaper);
+      }
     } finally {
       setReinterpreting(false);
     }

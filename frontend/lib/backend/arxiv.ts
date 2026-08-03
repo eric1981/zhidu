@@ -407,8 +407,9 @@ async function getPdfjs() {
     _pdfjsReady = (async () => {
       // v3.11.174: 不使用 ES2024 API, 兼容旧 Android WebView
       const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf');
-      // v3 worker 走 CDN (Next 静态导出对 ?url 处理不稳定)
-      pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js`;
+      // worker 走本地 public/ (Next 静态导出会复制到 out/ 根, Capacitor webDir=out 可直接加载)
+      // 避免依赖 jsdelivr CDN (国内不稳定, 离线不可用)
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
       return pdfjsLib;
     })();
   }

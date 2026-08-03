@@ -1,29 +1,20 @@
 "use client";
 
 import { useEffect } from "react";
-import { startScheduler } from "@/lib/backend/scheduler";
 import {
   defineBackgroundFetchTask,
   registerBackgroundFetch,
-  handlePendingTaskRuns,
 } from "@/lib/backend/backgroundTask";
 import { getConfig } from "@/lib/backend/config";
 
 /**
- * App 启动时:
- * 1. 启动前台定时任务调度器 (setInterval)
- * 2. 定义 + 注册真后台任务 (WorkManager)
- * 3. 补跑原生层 pending task runs
+ * App 启动时注册定时调度 (WorkManager 后台任务).
+ * app 前台 interpret 消化由 AppLifecycleWatcher 负责.
+ * 补跑 pending task runs 也由 appLifecycle 的 setupAppLifecycle 负责.
  */
 export default function SchedulerBootstrap() {
   useEffect(() => {
     (async () => {
-      // 1. 前台调度器
-      startScheduler().catch((e) =>
-        console.error("[scheduler] 启动失败:", e)
-      );
-
-      // 2. 真后台任务
       try {
         defineBackgroundFetchTask();
         const cfg = await getConfig();
@@ -34,9 +25,6 @@ export default function SchedulerBootstrap() {
       } catch (e) {
         console.error("[bgTask] 启动注册失败:", e);
       }
-
-      // 3. 补跑 pending task runs
-      handlePendingTaskRuns().catch(() => {});
     })();
   }, []);
 

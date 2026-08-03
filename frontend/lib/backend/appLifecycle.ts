@@ -2,36 +2,29 @@
  * App 前后台切换监听
  *
  * 职责:
- * 1. 回到前台时, 若距上次定时任务 > interval, 触发一次 (复用原 scheduler 逻辑)
- * 2. 回到前台时, 若 autoInterpretOnForeground 开启且有 pending 论文, 自动触发解读
+ * 1. app 在前台时, 持续消化 pending 论文 (每分钟检查一次, 有 pending 就 interpret)
+ * 2. 回到前台时, 立即检查一次 pending 并启动持续消化
  * 3. app 启动时补跑原生层记录的 pending background task runs
+ *
+ * 定时抓取新论文 meta 的职责由 backgroundTask.ts (WorkManager) 负责,
+ * app 关闭后仍按 backgroundFetchIntervalMin 间隔拉 meta.
  */
 import { App } from '@capacitor/app';
 import { getConfig } from './config';
-import { getSchedulerStatus } from './scheduler';
-import { Preferences } from '@capacitor/preferences';
 import { listPending } from './db';
-import { cmdInterpret } from './ingest';
+import { cmdInterpret, isInterpretRunning } from './ingest';
 import { handlePendingTaskRuns } from './backgroundTask';
 
-const KEY_LAST_RUN = 'last_auto_run_ts';
-// 前台自动解读去重: 防止短时间内重复触发
-let _autoInterpretRunning = false;
-let _lastAutoInterpretTs = 0;
+// 前台持续消化 pending 的 interval
+let _foregroundTimer: ReturnType<typeof setInterval> | null = null;
 // 启动时补跑一次 pending task runs
 let _startupHandled = false;
-
-async function getLastRun(): Promise<number> {
-  const { value } = await Preferences.get({ key: KEY_LAST_RUN });
-  const ts = Number(value);
-  return Number.isFinite(ts) && ts > 0 ? ts : 0;
-}
 
 let _listenerSetup = false;
 
 /**
  * 前台自动解读: 检测 pending, 若有则触发 cmdInterpret.
- * 带去重: 同一次前台会话只触发一次, 且距离上次 >10 分钟.
+ * 互斥靠 cmdInterpret 内部的 _interpretRunning 锁, 防重叠.
  */
 async function maybeAutoInterpret(): Promise<void> {
   try {
@@ -39,40 +32,51 @@ async function maybeAutoInterpret(): Promise<void> {
     if (!cfg.autoInterpretOnForeground) return;
     if (!cfg.deepseekApiKey) return; // 没 API key 没法解读
 
-    // 去重: 正在跑则跳过
-    if (_autoInterpretRunning) {
-      console.log('[lifecycle] 自动解读正在跑, 跳过');
-      return;
-    }
-    // 去重: 距上次 <10 分钟则跳过
-    const now = Date.now();
-    if (now - _lastAutoInterpretTs < 10 * 60 * 1000) {
-      console.log('[lifecycle] 距上次自动解读 <10 分钟, 跳过');
+    // cmdInterpret 内部锁: 正在跑则跳过
+    if (isInterpretRunning()) {
       return;
     }
 
     const pending = await listPending(1);
     if (pending.length === 0) {
-      console.log('[lifecycle] 无 pending 论文, 跳过自动解读');
       return;
     }
 
     console.log('[lifecycle] 检测到 pending 论文, 触发自动解读');
-    _autoInterpretRunning = true;
-    _lastAutoInterpretTs = now;
-    // 后台跑, 不阻塞 UI
+    // 后台跑, 不阻塞 UI. cmdInterpret 内部 _interpretRunning 锁防重叠.
     cmdInterpret(10)
       .then((r) => {
         console.log(`[lifecycle] 自动解读完成: 成功 ${r.success}/${r.total}, 失败 ${r.failed}`);
       })
       .catch((e) => {
         console.error('[lifecycle] 自动解读失败:', e instanceof Error ? e.message : e);
-      })
-      .finally(() => {
-        _autoInterpretRunning = false;
       });
   } catch (e) {
     console.error('[lifecycle] maybeAutoInterpret 异常:', e);
+  }
+}
+
+/**
+ * 启动前台 pending 消化定时器 (每分钟检查一次).
+ */
+function startForegroundDigest(): void {
+  if (_foregroundTimer !== null) return; // 已在跑
+  console.log('[lifecycle] 启动前台 pending 消化 (每 60 秒检查)');
+  _foregroundTimer = setInterval(() => {
+    maybeAutoInterpret().catch((e) => {
+      console.error('[lifecycle] 前台消化检查异常:', e);
+    });
+  }, 60 * 1000);
+}
+
+/**
+ * 停止前台 pending 消化定时器.
+ */
+function stopForegroundDigest(): void {
+  if (_foregroundTimer !== null) {
+    clearInterval(_foregroundTimer);
+    _foregroundTimer = null;
+    console.log('[lifecycle] 停止前台 pending 消化');
   }
 }
 
@@ -92,36 +96,24 @@ export async function setupAppLifecycle(): Promise<void> {
   }
 
   App.addListener('appStateChange', async ({ isActive }) => {
-    if (!isActive) return;
-    console.log('[lifecycle] app 回到前台');
-
-    try {
-      const cfg = await getConfig();
-
-      // 1. 定时任务逻辑 (原 scheduler 触发)
-      if (cfg.scheduleEnabled) {
-        const status = getSchedulerStatus();
-        if (status.isRunning) {
-          console.log('[lifecycle] cmdAuto 仍在运行, 等待恢复');
-        } else {
-          const lastRun = await getLastRun();
-          const now = Date.now();
-          const elapsed = now - lastRun;
-          const intervalMs = cfg.scheduleIntervalHours * 3600 * 1000;
-          if (elapsed >= intervalMs) {
-            console.log(`[lifecycle] 距上次执行 ${Math.round(elapsed / 1000 / 60)} 分钟, 触发 cmdAuto`);
-            const { triggerNow } = await import('./scheduler');
-            triggerNow().catch((e) => console.error('[lifecycle] 触发失败:', e));
-          }
-        }
+    if (isActive) {
+      console.log('[lifecycle] app 回到前台');
+      try {
+        // 立即检查一次 pending, 然后挂定时器持续消化
+        await maybeAutoInterpret();
+        startForegroundDigest();
+      } catch (e) {
+        console.error('[lifecycle] 处理 appStateChange 失败:', e);
       }
-
-      // 2. 前台自动解读 (新增)
-      await maybeAutoInterpret();
-    } catch (e) {
-      console.error('[lifecycle] 处理 appStateChange 失败:', e);
+    } else {
+      // app 进入后台: 停止前台消化 (后台不跑 LLM, 由 backgroundTask 只拉 meta)
+      console.log('[lifecycle] app 进入后台');
+      stopForegroundDigest();
     }
   });
+
+  // 启动时默认在前台, 挂上前台消化定时器
+  startForegroundDigest();
 
   console.log('[lifecycle] appStateChange 监听已设置');
 }

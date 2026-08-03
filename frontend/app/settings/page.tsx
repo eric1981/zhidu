@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   getConfig,
+  getApiKey,
   setApiKey,
   setConfig,
   hasApiKey,
@@ -18,22 +19,19 @@ export default function SettingsPage() {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [validating, setValidating] = useState(false);
+  const [savedMsg, setSavedMsg] = useState<
+    { type: "success" | "error" | "warn"; text: string } | null
+  >(null);
 
   // 编辑中的临时配置
   const [batchSize, setBatchSize] = useState(DEFAULTS.arxivBatchSize);
   const [categories, setCategories] = useState(
     DEFAULTS.arxivCategories.join(", ")
   );
-  const [scheduleHours, setScheduleHours] = useState(
-    DEFAULTS.scheduleIntervalHours
-  );
-  const [scheduleEnabled, setScheduleEnabled] = useState(
-    DEFAULTS.scheduleEnabled
-  );
   const [readerProfileInput, setReaderProfileInput] = useState("");
   const [readerInterestsInput, setReaderInterestsInput] = useState("");
-  // 真后台任务
+  // 定时调度 (原"真后台任务", 合并了原"定时调度"区块)
   const [bgFetchEnabled, setBgFetchEnabled] = useState(true);
   const [bgFetchIntervalMin, setBgFetchIntervalMin] = useState(360);
   const [autoInterpretOnFg, setAutoInterpretOnFg] = useState(true);
@@ -45,14 +43,10 @@ export default function SettingsPage() {
 
   // 运行 ingest 的状态
   const [running, setRunning] = useState<
-    null | "fetch" | "interpret" | "auto" | "one" | "scheduler"
+    null | "fetch" | "interpret" | "auto" | "one"
   >(null);
   const [runLog, setRunLog] = useState<string>("");
   const [arxivIdInput, setArxivIdInput] = useState("");
-
-  // 调度器状态 (展示用)
-  const [schedulerStatus, setSchedulerStatus] = useState("未启动");
-  const [lastRunText, setLastRunText] = useState<string>("");
 
   useEffect(() => {
     (async () => {
@@ -61,15 +55,13 @@ export default function SettingsPage() {
       setApiKeyInput(cfg.deepseekApiKey);
       setBatchSize(cfg.arxivBatchSize);
       setCategories(cfg.arxivCategories.join(", "));
-      setScheduleHours(cfg.scheduleIntervalHours);
-      setScheduleEnabled(cfg.scheduleEnabled);
       setReaderProfileInput(cfg.readerProfile || "");
       setReaderInterestsInput(cfg.readerInterests || "");
       setBgFetchEnabled(cfg.backgroundFetchEnabled);
       setBgFetchIntervalMin(cfg.backgroundFetchIntervalMin);
       setAutoInterpretOnFg(cfg.autoInterpretOnForeground);
 
-      // 加载后台任务状态
+      // 加载定时调度状态
       try {
         const { getBackgroundFetchStatus } = await import("@/lib/backend/backgroundTask");
         const st = await getBackgroundFetchStatus();
@@ -94,25 +86,6 @@ export default function SettingsPage() {
       } catch (e) {
         console.warn("[settings] initDb failed:", e);
       }
-
-      // 加载调度器状态
-      try {
-        const { getSchedulerStatus } = await import("@/lib/backend/scheduler");
-        const status = getSchedulerStatus();
-        setSchedulerStatus(status.hasTimer ? "运行中" : "未启动");
-
-        // 读上次执行时间
-        const { Preferences } = await import("@capacitor/preferences");
-        const { value } = await Preferences.get({ key: "last_auto_run_ts" });
-        if (value) {
-          const ts = Number(value);
-          const date = new Date(ts);
-          const minsAgo = Math.round((Date.now() - ts) / 1000 / 60);
-          setLastRunText(`${date.toLocaleString("zh-CN")} (${minsAgo} 分钟前)`);
-        }
-      } catch {
-        // ignore
-      }
     })();
   }, []);
 
@@ -120,16 +93,27 @@ export default function SettingsPage() {
     setSaving(true);
     setSavedMsg(null);
     try {
-      await setApiKey(apiKeyInput.trim());
+      const newKey = apiKeyInput.trim();
+      const currentKey = await getApiKey();
+      // key 有变化时先校验 (不消耗 token, 走 /models 端点)
+      let keyValidation: "ok" | "invalid" | "network" | "skipped" = "skipped";
+      if (newKey && newKey !== currentKey) {
+        setValidating(true);
+        const { validateApiKey } = await import("@/lib/backend/llm");
+        keyValidation = await validateApiKey(newKey);
+        setValidating(false);
+        if (keyValidation === "invalid") {
+          setSavedMsg({ type: "error", text: "API Key 无效，请检查后重试" });
+          return;
+        }
+      }
+      await setApiKey(newKey);
       await setConfig({
         arxivBatchSize: Number(batchSize) || DEFAULTS.arxivBatchSize,
         arxivCategories: categories
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        scheduleIntervalHours:
-          Number(scheduleHours) || DEFAULTS.scheduleIntervalHours,
-        scheduleEnabled,
         readerProfile: readerProfileInput,
         readerInterests: readerInterestsInput,
         backgroundFetchEnabled: bgFetchEnabled,
@@ -147,11 +131,16 @@ export default function SettingsPage() {
       } catch (e) {
         console.warn("[settings] 同步后台任务失败:", e);
       }
-      setSavedMsg("已保存");
+      if (keyValidation === "network") {
+        setSavedMsg({ type: "warn", text: "无法验证 Key（网络问题），已保存，可在拉新时验证" });
+      } else {
+        setSavedMsg({ type: "success", text: "已保存" });
+      }
     } catch (e) {
-      setSavedMsg(
-        "保存失败: " + (e instanceof Error ? e.message : String(e))
-      );
+      setSavedMsg({
+        type: "error",
+        text: "保存失败: " + (e instanceof Error ? e.message : String(e)),
+      });
     } finally {
       setSaving(false);
       setTimeout(() => setSavedMsg(null), 3000);
@@ -227,22 +216,6 @@ export default function SettingsPage() {
       appendLog(
         "✗ 失败: " + (e instanceof Error ? e.message : String(e))
       );
-    } finally {
-      setRunning(null);
-    }
-  }
-
-  async function runSchedulerNow() {
-    setRunning("scheduler");
-    setRunLog("");
-    appendLog("→ 触发定时任务...");
-    try {
-      const { triggerNow } = await import("@/lib/backend/scheduler");
-      await triggerNow();
-      appendLog("✓ 定时任务已触发, 后台执行中");
-      await refreshCounts();
-    } catch (e) {
-      appendLog("✗ 失败: " + (e instanceof Error ? e.message : String(e)));
     } finally {
       setRunning(null);
     }
@@ -396,10 +369,10 @@ export default function SettingsPage() {
           </label>
         </section>
 
-        {/* 真后台任务 */}
+        {/* 定时调度 */}
         <section className="space-y-4">
           <h2 className="font-serif text-2xl font-medium text-ink">
-            真后台任务
+            定时调度
           </h2>
           <p className="text-xs text-ink-3 leading-relaxed">
             App 关闭后仍能按间隔自动拉取新论文入库 (仅 metadata, 不跑 LLM 解读).
@@ -442,7 +415,7 @@ export default function SettingsPage() {
             </span>
           </label>
           <div className="text-xs text-ink-3 pt-2">
-            <p>后台状态: {bgFetchStatus || "查询中..."}</p>
+            <p>状态: {bgFetchStatus || "查询中..."}</p>
           </div>
           <div className="text-xs text-spark/80 bg-spark/5 rounded-lg p-3 leading-relaxed">
             <p className="font-medium mb-1">⚠️ 国产手机必需设置</p>
@@ -453,41 +426,6 @@ export default function SettingsPage() {
           </div>
         </section>
 
-        {/* 定时调度 */}
-        <section className="space-y-4">
-          <h2 className="font-serif text-2xl font-medium text-ink">
-            定时调度
-          </h2>
-          <label className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              checked={scheduleEnabled}
-              onChange={(e) => setScheduleEnabled(e.target.checked)}
-              className="w-4 h-4 accent-spark"
-            />
-            <span className="text-sm text-ink-2">启用定时任务</span>
-          </label>
-          <label className="block">
-            <span className="text-xs text-ink-3 uppercase tracking-wider">
-              间隔 (小时)
-            </span>
-            <input
-              type="number"
-              min={1}
-              max={168}
-              value={scheduleHours}
-              onChange={(e) => setScheduleHours(Number(e.target.value))}
-              className="mt-1 w-full px-4 py-2.5 rounded-lg border border-line bg-white text-ink text-sm focus:outline-none focus:border-spark"
-            />
-          </label>
-          <div className="text-xs text-ink-3 pt-2">
-            <p>状态: {schedulerStatus}</p>
-            <p className="mt-1">
-              上次执行: {lastRunText || "—"}
-            </p>
-          </div>
-        </section>
-
         {/* 保存按钮 */}
         <div className="flex items-center gap-3">
           <button
@@ -495,10 +433,20 @@ export default function SettingsPage() {
             disabled={saving}
             className="px-5 py-2.5 rounded-full bg-ink text-paper text-sm font-medium hover:bg-ink-2 transition-colors disabled:opacity-50"
           >
-            {saving ? "保存中..." : "保存配置"}
+            {validating ? "验证中..." : saving ? "保存中..." : "保存配置"}
           </button>
           {savedMsg && (
-            <span className="text-xs text-mint font-medium">{savedMsg}</span>
+            <span
+              className={`text-xs font-medium ${
+                savedMsg.type === "error"
+                  ? "text-red-500"
+                  : savedMsg.type === "warn"
+                  ? "text-amber-500"
+                  : "text-mint"
+              }`}
+            >
+              {savedMsg.text}
+            </span>
           )}
         </div>
 
@@ -556,13 +504,6 @@ export default function SettingsPage() {
               className="px-4 py-2 rounded-full bg-spark text-white text-xs font-medium hover:bg-spark/90 transition-colors disabled:opacity-50"
             >
               {running === "auto" ? "执行中..." : "一键拉取 + 解读"}
-            </button>
-            <button
-              onClick={runSchedulerNow}
-              disabled={!!running}
-              className="px-4 py-2 rounded-full border border-line bg-white text-ink text-xs font-medium hover:bg-paper-2 transition-colors disabled:opacity-50"
-            >
-              {running === "scheduler" ? "执行中..." : "触发定时任务"}
             </button>
           </div>
 

@@ -46,17 +46,17 @@ zhidu/
 │   │   ├── BackButtonHandler.tsx   # Android 物理返回键
 │   │   ├── EdgeSwipeHandler.tsx    # 左边缘右滑返回
 │   │   ├── AppLifecycleWatcher.tsx # 前后台切换监听
-│   │   └── SchedulerBootstrap.tsx  # 启动时挂载定时任务
+│   │   └── SchedulerBootstrap.tsx  # 启动时注册定时调度 (WorkManager)
 │   ├── lib/
 │   │   ├── backend/
 │   │   │   ├── arxiv.ts         # arxiv API + PDF 下载/解析 (含 429 退避 + 节流)
-│   │   │   ├── llm.ts           # DeepSeek API 调用 (max_tokens: 8000)
+│   │   │   ├── llm.ts           # DeepSeek API 调用 (关闭思考, max_tokens: 8192)
 │   │   │   ├── prompts.ts       # 系统提示词 (10 段格式 + 读者画像绑定)
 │   │   │   ├── db.ts            # SQLite CRUD (papers/favorites/reading_progress)
 │   │   │   ├── ingest.ts        # 批处理: cmdFetch / cmdInterpret / cmdAuto
 │   │   │   ├── config.ts        # Preferences 配置管理
-│   │   │   ├── scheduler.ts     # 前台定时任务
-│   │   │   └── appLifecycle.ts  # 前后台状态
+│   │   │   ├── backgroundTask.ts # 定时调度 (WorkManager 后台拉 meta)
+│   │   │   └── appLifecycle.ts  # 前后台状态 + 前台 pending 消化
 │   │   ├── api.ts               # 页面层 API 封装
 │   │   ├── parse.ts             # 解读文本 → 结构化对象
 │   │   ├── types.ts             # 类型定义

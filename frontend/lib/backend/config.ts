@@ -10,14 +10,13 @@ export interface AppConfig {
   deepseekModel: string;
   arxivBatchSize: number;
   arxivCategories: string[];
-  scheduleEnabled: boolean;
-  scheduleIntervalHours: number;
   readerProfile: string;
   readerInterests: string;
-  // 真后台任务 (WorkManager): 后台只拉 metadata, 不跑 LLM
+  // 定时调度 (WorkManager): app 关闭后仍按间隔拉 metadata 入库 (不跑 LLM).
+  // app 在前台时由 appLifecycle 的前台消化定时器持续 interpret pending.
   backgroundFetchEnabled: boolean;
   backgroundFetchIntervalMin: number; // 分钟, 最小 15
-  // 前台自动解读: app 回到前台时, 若有 pending, 自动触发 LLM 解读
+  // 前台自动解读: app 在前台时, 每分钟检查 pending 并自动 interpret
   autoInterpretOnForeground: boolean;
 }
 
@@ -35,11 +34,9 @@ export const DEFAULTS: AppConfig = {
     'q-bio.QM', 'q-bio.NC',
     'econ.EM', 'q-fin.CP', 'q-fin.ST',
   ],
-  scheduleEnabled: true,
-  scheduleIntervalHours: 6,
   readerProfile: '',
   readerInterests: '',
-  // 真后台: 默认开, 6 小时 (360 分钟)
+  // 定时调度: 默认开, 6 小时 (360 分钟)
   backgroundFetchEnabled: true,
   backgroundFetchIntervalMin: 360,
   // 前台自动解读: 默认开
@@ -50,8 +47,6 @@ const KEY_API_KEY = 'deepseek_api_key';
 const KEY_MODEL = 'deepseek_model';
 const KEY_BATCH = 'arxiv_batch_size';
 const KEY_CATEGORIES = 'arxiv_categories';
-const KEY_SCHEDULE_ENABLED = 'schedule_enabled';
-const KEY_SCHEDULE_HOURS = 'schedule_interval_hours';
 const KEY_READER_PROFILE = 'reader_profile';
 const KEY_READER_INTERESTS = 'reader_interests';
 const KEY_BG_FETCH_ENABLED = 'bg_fetch_enabled';
@@ -100,15 +95,13 @@ export async function setApiKey(key: string): Promise<void> {
 
 /** 读取所有配置 */
 export async function getConfig(): Promise<AppConfig> {
-  const [apiKey, model, batch, cats, schedEnabled, schedHours, readerProfile, readerInterests,
+  const [apiKey, model, batch, cats, readerProfile, readerInterests,
           bgFetchEnabled, bgFetchIntervalMin, autoInterpretOnForeground] =
     await Promise.all([
       readString(KEY_API_KEY, DEFAULTS.deepseekApiKey),
       readString(KEY_MODEL, DEFAULTS.deepseekModel),
       readNumber(KEY_BATCH, DEFAULTS.arxivBatchSize),
       readStringArray(KEY_CATEGORIES, DEFAULTS.arxivCategories),
-      readBool(KEY_SCHEDULE_ENABLED, DEFAULTS.scheduleEnabled),
-      readNumber(KEY_SCHEDULE_HOURS, DEFAULTS.scheduleIntervalHours),
       readString(KEY_READER_PROFILE, DEFAULTS.readerProfile),
       readString(KEY_READER_INTERESTS, DEFAULTS.readerInterests),
       readBool(KEY_BG_FETCH_ENABLED, DEFAULTS.backgroundFetchEnabled),
@@ -127,8 +120,6 @@ export async function getConfig(): Promise<AppConfig> {
     deepseekModel: model,
     arxivBatchSize: batch,
     arxivCategories: finalCats,
-    scheduleEnabled: schedEnabled,
-    scheduleIntervalHours: schedHours,
     readerProfile,
     readerInterests,
     backgroundFetchEnabled: bgFetchEnabled,
@@ -153,20 +144,6 @@ export async function setConfig(cfg: Partial<AppConfig>): Promise<void> {
       Preferences.set({
         key: KEY_CATEGORIES,
         value: cfg.arxivCategories.join(','),
-      })
-    );
-  if (cfg.scheduleEnabled !== undefined)
-    tasks.push(
-      Preferences.set({
-        key: KEY_SCHEDULE_ENABLED,
-        value: cfg.scheduleEnabled ? 'true' : 'false',
-      })
-    );
-  if (cfg.scheduleIntervalHours !== undefined)
-    tasks.push(
-      Preferences.set({
-        key: KEY_SCHEDULE_HOURS,
-        value: String(cfg.scheduleIntervalHours),
       })
     );
   if (cfg.readerProfile !== undefined)
