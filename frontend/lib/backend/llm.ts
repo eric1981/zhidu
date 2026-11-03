@@ -1,13 +1,23 @@
 /**
- * DeepSeek LLM 客户端
+ * LLM 客户端 (DeepSeek / 智谱 GLM 等多厂商)
  *
  * 移植自 Python 端 backend/app/llm_client.py
- * 用 @capacitor/http (CapacitorHttp) 绕过浏览器 CORS 限制, 直连 DeepSeek API.
+ * 用 @capacitor/http (CapacitorHttp) 绕过浏览器 CORS 限制, 直连 LLM API.
+ * 支持多厂商模型, 按模型预设 (config.MODEL_PRESETS) 路由 base_url.
  */
 import { CapacitorHttp, HttpResponse } from '@capacitor/core';
 import type { ChatMessage } from './prompts';
+import { resolveModelPreset } from './config';
 
-const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
+/** 根据模型 id 解析 API base_url (找不到预设时回退默认) */
+export function resolveBaseUrl(model: string): string {
+  return resolveModelPreset(model).baseUrl;
+}
+
+/** 模型预设显示名 (设置页用) */
+export function resolveModelLabel(model: string): string {
+  return resolveModelPreset(model).label;
+}
 
 export interface LlmCallOptions {
   apiKey: string;
@@ -16,41 +26,33 @@ export interface LlmCallOptions {
   maxTokens?: number;
 }
 
-/**
- * 调用 DeepSeek chat/completions 生成解读.
- *
- * 对应 Python generate_interpretation.
- */
-export async function generateInterpretation(
+/** 通用文本调用, 供受控 agent 的中间步骤复用. */
+export async function generateText(
   messages: ChatMessage[],
-  apiKey: string,
-  model: string = 'deepseek-v4-flash'
+  options: LlmCallOptions
 ): Promise<string> {
-  if (!apiKey) {
-    throw new Error('缺少 DEEPSEEK_API_KEY, 请在设置中配置');
+  if (!options.apiKey) {
+    throw new Error('缺少 API Key, 请在设置中配置');
   }
 
-  console.log(`[llm] 调用 DeepSeek (${model}), 生成解读中...`);
+  const model = options.model || 'deepseek-v4-flash';
+  const preset = resolveModelPreset(model);
+  console.log(`[llm] 调用 ${preset.label} (${model})...`);
 
   const response: HttpResponse = await CapacitorHttp.post({
-    url: `${DEEPSEEK_BASE_URL}/chat/completions`,
+    url: `${preset.baseUrl}/chat/completions`,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${options.apiKey}`,
     },
     data: {
       model,
       messages,
-      // 关闭思考模式: 论文解读是内容生成任务, 不需要深度推理链.
-      // deepseek-v4-flash 默认开启思考 (effort=high), 思考与正文共用 max_tokens 池子,
-      // 思考会先吃掉大量 token 导致正文被截断. 关闭后 max_tokens 全部留给正文.
-      // 注意: 思考模式下 temperature 不生效, 关闭后 temperature 才生效.
       thinking: { type: 'disabled' },
-      temperature: 0.8,
-      max_tokens: 8192,
+      temperature: options.temperature ?? 0.2,
+      max_tokens: options.maxTokens ?? 4096,
       stream: false,
     },
-    // DeepSeek 通常返回较快, 给宽松一点
     connectTimeout: 30000,
     readTimeout: 300000,
   });
@@ -61,7 +63,7 @@ export async function generateInterpretation(
         ? response.data
         : JSON.stringify(response.data);
     throw new Error(
-      `DeepSeek API 错误 ${response.status}: ${body.slice(0, 500)}`
+      `LLM API 错误 ${response.status}: ${body.slice(0, 500)}`
     );
   }
 
@@ -69,29 +71,85 @@ export async function generateInterpretation(
     choices?: Array<{ message?: { content?: string } }>;
     error?: { message?: string };
   };
-
   if (data.error) {
-    throw new Error(`DeepSeek 返回错误: ${data.error.message || '未知错误'}`);
+    throw new Error(`LLM 返回错误: ${data.error.message || '未知错误'}`);
   }
-  if (!data.choices || !data.choices[0]?.message?.content) {
-    throw new Error('DeepSeek 返回为空, 请稍后重试');
-  }
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) throw new Error('LLM 返回为空, 请稍后重试');
+  return content.trim();
+}
 
-  return data.choices[0].message!.content!.trim();
+function parseJsonObject(raw: string): unknown {
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+      throw new Error('LLM 未返回有效 JSON');
+    }
+    try {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    } catch {
+      throw new Error('LLM 返回 JSON 无法解析');
+    }
+  }
+}
+
+/** 结构化 JSON 调用. 不依赖厂商专有 response_format, 兼容当前多厂商配置. */
+export async function generateStructuredJson<T>(
+  messages: ChatMessage[],
+  apiKey: string,
+  model: string,
+  options: Pick<LlmCallOptions, 'temperature' | 'maxTokens'> = {}
+): Promise<T> {
+  const raw = await generateText(messages, {
+    apiKey,
+    model,
+    temperature: options.temperature ?? 0.1,
+    maxTokens: options.maxTokens ?? 5000,
+  });
+  return parseJsonObject(raw) as T;
 }
 
 /**
- * 验证 DeepSeek API Key 是否有效.
- * 用 GET /models 端点 (不消耗 token, 仅鉴权校验).
- * @returns 'ok' | 'invalid' | 'network' (区分 key 错误和网络错误)
+ * 调用 LLM chat/completions 生成解读.
+ * 按模型预设路由到对应厂商的 /chat/completions 端点.
+ *
+ * 对应 Python generate_interpretation.
+ */
+export async function generateInterpretation(
+  messages: ChatMessage[],
+  apiKey: string,
+  model: string = 'deepseek-v4-flash'
+): Promise<string> {
+  return generateText(messages, {
+    apiKey,
+    model,
+    temperature: 0.8,
+    maxTokens: 8192,
+  });
+}
+
+/**
+ * 验证 API Key 是否有效 (按模型预设路由 /models 端点, 不消耗 token).
+ * 注意: 部分厂商无 /models 端点 (如智谱), 返回 404 时视为无法判定 (network),
+ * 不阻塞保存.
+ * @returns 'ok' | 'invalid' | 'network'
  */
 export async function validateApiKey(
-  apiKey: string
+  apiKey: string,
+  model: string = 'deepseek-v4-flash'
 ): Promise<'ok' | 'invalid' | 'network'> {
   if (!apiKey) return 'invalid';
+  const baseUrl = resolveModelPreset(model).baseUrl;
   try {
     const res: HttpResponse = await CapacitorHttp.get({
-      url: `${DEEPSEEK_BASE_URL}/models`,
+      url: `${baseUrl}/models`,
       headers: { Authorization: `Bearer ${apiKey}` },
       connectTimeout: 10000,
       readTimeout: 10000,

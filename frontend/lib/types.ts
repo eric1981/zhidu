@@ -1,7 +1,11 @@
 export type PaperStatus = "pending" | "processing" | "done" | "failed";
 
+/** 内容来源: arxiv 论文 / Hacker News 热帖 / GitHub 热门项目 */
+export type PaperSource = "arxiv" | "hackernews" | "github";
+
 export interface Paper {
   arxiv_id: string;
+  source: PaperSource;
   title: string;
   authors: string[];
   abstract: string;

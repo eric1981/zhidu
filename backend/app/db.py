@@ -141,11 +141,24 @@ def list_papers(
 
 
 def count_papers(status: Optional[str] = "done") -> int:
+    return count_papers_excluding(status=status)
+
+
+def count_papers_excluding(
+    status: Optional[str] = "done", exclude: Optional[list] = None
+) -> int:
     with get_conn() as conn:
+        conditions = []
+        params = []
         if status:
-            row = conn.execute("SELECT COUNT(*) c FROM papers WHERE status=?", (status,)).fetchone()
-        else:
-            row = conn.execute("SELECT COUNT(*) c FROM papers").fetchone()
+            conditions.append("status = ?")
+            params.append(status)
+        if exclude:
+            placeholders = ",".join("?" * len(exclude))
+            conditions.append(f"arxiv_id NOT IN ({placeholders})")
+            params.extend(exclude)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        row = conn.execute(f"SELECT COUNT(*) c FROM papers {where}", params).fetchone()
         return row["c"] if row else 0
 
 

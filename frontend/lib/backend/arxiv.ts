@@ -36,18 +36,72 @@ export function normalizeArxivId(paperId: string): string {
   return m[0];
 }
 
-/** 截断长文, 留头 + 留尾, 中间省略 */
+/**
+ * 截断长文, 尽量覆盖方法/实验/结果/局限等中间证据.
+ * 旧实现只保留头尾, 很容易把论文最关键的实验段落丢掉.
+ */
 export function truncateForLlm(
   text: string,
   abstract: string,
   maxChars = 30000
 ): string {
   if (text.length <= maxChars) return text;
-  const headLen = Math.floor(maxChars * 0.75);
-  const tailLen = Math.floor(maxChars * 0.25);
-  const head = text.slice(0, headLen);
-  const tail = text.slice(text.length - tailLen);
-  return head + '\n\n[... 中间部分省略 ...]\n\n' + tail;
+  if (!text) return abstract;
+
+  const keywords = [
+    'method',
+    'approach',
+    'model',
+    'architecture',
+    'experiment',
+    'result',
+    'evaluation',
+    'ablation',
+    'limitation',
+    'conclusion',
+    '方法',
+    '实验',
+    '结果',
+    '评估',
+    '消融',
+    '局限',
+    '结论',
+  ];
+  const lower = text.toLowerCase();
+  const windowSize = Math.max(3500, Math.floor(maxChars / 6));
+  const starts = new Set<number>([
+    0,
+    Math.floor(text.length * 0.18),
+    Math.floor(text.length * 0.38),
+    Math.floor(text.length * 0.58),
+    Math.floor(text.length * 0.78),
+    Math.max(0, text.length - windowSize),
+  ]);
+
+  for (const keyword of keywords) {
+    const idx = lower.indexOf(keyword.toLowerCase());
+    if (idx >= 0) {
+      starts.add(Math.max(0, idx - Math.floor(windowSize * 0.25)));
+    }
+  }
+
+  const orderedStarts = [...starts]
+    .sort((a, b) => a - b)
+    .filter(
+      (start, index, all) =>
+        index === 0 || start - all[index - 1] > Math.floor(windowSize * 0.45)
+    );
+  const chunks: string[] = [];
+  let used = 0;
+  for (const start of orderedStarts) {
+    const remaining = maxChars - used;
+    if (remaining <= 300) break;
+    const chunk = text.slice(start, start + Math.min(windowSize, remaining));
+    if (!chunk) continue;
+    chunks.push(`[原文片段 ${chunks.length + 1}]\n${chunk}`);
+    used += chunk.length + 20;
+  }
+  return chunks.join('\n\n[... 省略部分 ...]\n\n');
 }
 
 /* --------------------------- XML 解析 --------------------------- */
@@ -309,15 +363,10 @@ function getPdfFallbackUrls(pdfUrl: string): string[] {
 }
 
 /**
- * 下载 PDF 并用 pdfjs-dist 提取文本.
- * 对应 Python _download_pdf + _extract_text_from_pdf.
- *
- * 双域名 fallback: 主 URL 失败 (429/超时/5xx) 时切换到备用域名.
- * 每个域名最多重试 2 次, 退避 5/15s.
+ * 下载 PDF 返回原始字节 (带双域名 fallback + 退避).
+ * 供 解读 (提取文本) 和 内置 PDF 查看器 (渲染页面) 共用.
  */
-export async function downloadAndExtractPdf(
-  pdfUrl: string
-): Promise<string> {
+export async function downloadPdfBytes(pdfUrl: string): Promise<Uint8Array> {
   const fallbackUrls = getPdfFallbackUrls(pdfUrl);
   console.log(`[fetch] 下载 PDF: ${pdfUrl} (fallback: ${fallbackUrls.length} 个 URL)`);
 
@@ -350,9 +399,7 @@ export async function downloadAndExtractPdf(
         if (!b64) {
           throw new Error('PDF 返回内容为空');
         }
-        const bytes = base64ToBytes(b64);
-        const text = await extractTextFromPdfBytes(bytes);
-        return cleanPdfText(text);
+        return base64ToBytes(b64);
       } catch (e) {
         lastErr = e;
         console.warn(`[fetch] PDF 下载失败 url=${url} attempt ${attempt + 1}/${maxAttempts}:`, e);
@@ -364,6 +411,18 @@ export async function downloadAndExtractPdf(
     }
   }
   throw new Error(`PDF 下载全部失败 (尝试 ${fallbackUrls.length} 个域名): ${String(lastErr)}`);
+}
+
+/**
+ * 下载 PDF 并用 pdfjs-dist 提取文本.
+ * 对应 Python _download_pdf + _extract_text_from_pdf.
+ */
+export async function downloadAndExtractPdf(
+  pdfUrl: string
+): Promise<string> {
+  const bytes = await downloadPdfBytes(pdfUrl);
+  const text = await extractTextFromPdfBytes(bytes);
+  return cleanPdfText(text);
 }
 
 /**
@@ -402,14 +461,16 @@ function cleanPdfText(raw: string): string {
 
 let _pdfjsReady: Promise<typeof import('pdfjs-dist')> | null = null;
 
-async function getPdfjs() {
+/** 加载 pdfjs (legacy build + 本地 worker). PDF 查看器也复用这个加载器. */
+export async function getPdfjs() {
   if (!_pdfjsReady) {
     _pdfjsReady = (async () => {
       // v3.11.174: 不使用 ES2024 API, 兼容旧 Android WebView
       const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf');
       // worker 走本地 public/ (Next 静态导出会复制到 out/ 根, Capacitor webDir=out 可直接加载)
-      // 避免依赖 jsdelivr CDN (国内不稳定, 离线不可用)
-      pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+      // 必须用绝对路径 /pdf.worker.min.js: 相对路径在 /paper/pdf 这类子路由下
+      // 会解析成 /paper/pdf.worker.min.js, 导致 "Cannot load script" 加载失败
+      pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
       return pdfjsLib;
     })();
   }

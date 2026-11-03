@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口背景: 跟随主题 (亮/暗), 用于 WebView 未覆盖的系统栏区域,
+         避免深色模式下底部露出白色 (原为白色启动图 windowBackground) -->
+    <color name="window_bg">#faf7f2</color>
+</resources>

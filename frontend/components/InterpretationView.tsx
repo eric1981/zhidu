@@ -44,7 +44,7 @@ export default function InterpretationView({ paper }: Props) {
         initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, delay: 0.05 }}
-        className="font-serif text-3xl md:text-4xl font-medium leading-[1.25] text-ink"
+        className="font-serif text-3xl md:text-4xl font-medium leading-[1.25] text-ink break-words"
       >
         {paper.title}
       </motion.h1>
@@ -218,7 +218,7 @@ export default function InterpretationView({ paper }: Props) {
             {parsed.misconceptions.map((m, i) => (
               <div
                 key={i}
-                className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-[14px] leading-[1.7] text-ink-2"
+                className="bg-red-soft border border-red-line rounded-lg px-4 py-3 text-[14px] leading-[1.7] text-ink-2"
               >
                 {m}
               </div>
@@ -289,9 +289,9 @@ export default function InterpretationView({ paper }: Props) {
           href={paper.pdf_url}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 text-sm text-ink-2 hover:text-spark transition-colors group"
+          className="inline-flex items-start gap-2 text-sm text-ink-2 hover:text-spark transition-colors group"
         >
-          <span className="border-b border-dashed border-ink-3 group-hover:border-spark">
+          <span className="border-b border-dashed border-ink-3 group-hover:border-spark break-all">
             {paper.pdf_url}
           </span>
           <span className="text-ink-3 group-hover:text-spark">↗</span>
@@ -334,8 +334,10 @@ function BusinessCard({
 }) {
   const styles = {
     mint: "bg-mint-soft border-mint/20 text-mint",
-    red: "bg-red-50 border-red-200 text-red-700",
-    amber: "bg-amber-50 border-amber-200 text-amber-700",
+    // 用主题化红/琥珀三件套 (底/边框/字), 深色模式下自动切换为暗底浅字,
+    // 避免 Tailwind 默认色板 (bg-red-50 等) 在深色模式下浅底浅字无法阅读
+    red: "bg-red-soft border-red-line text-red-ink",
+    amber: "bg-amber-soft border-amber-line text-amber-ink",
   }[accent];
 
   return (

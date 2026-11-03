@@ -1,6 +1,6 @@
 """API 路由: 论文列表 + 详情 + 触发解读"""
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
-from app.db import list_papers, get_paper, count_papers, list_pending
+from app.db import list_papers, get_paper, count_papers_excluding, list_pending
 from app.db import set_status
 from app.paper_fetch import normalize_arxiv_id
 
@@ -23,7 +23,7 @@ def api_list_papers(
     items = list_papers(
         status=s, limit=limit, offset=offset, random=random, exclude=excluded
     )
-    total = count_papers(status=s)
+    total = count_papers_excluding(status=s, exclude=excluded)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 

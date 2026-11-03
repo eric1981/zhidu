@@ -26,6 +26,13 @@ export default function PaperCard({ paper, index }: Props) {
   const parsed = parseInterpretation(paper.interpretation || "");
   const gradient = gradientFor(paper.arxiv_id);
   const catText = formatCategories(paper.categories);
+  // 来源徽标
+  const sourceLabel =
+    paper.source === "hackernews"
+      ? "HN"
+      : paper.source === "github"
+      ? "GH"
+      : "arXiv";
 
   return (
     <motion.div
@@ -38,12 +45,15 @@ export default function PaperCard({ paper, index }: Props) {
       }}
     >
       <Link href={`/paper?id=${paper.arxiv_id}`} className="block group">
-        <article className="relative overflow-hidden rounded-2xl bg-white border border-line hover:border-ink/20 transition-all duration-300 hover:shadow-[0_12px_40px_-12px_rgba(26,24,21,0.18)] hover:-translate-y-0.5">
+        <article className="relative overflow-hidden rounded-2xl bg-card border border-line hover:border-ink/20 transition-all duration-300 hover:shadow-[0_12px_40px_-12px_rgba(26,24,21,0.18)] hover:-translate-y-0.5">
           {/* 顶部装饰条 */}
           <div className={`h-28 ${gradient} relative grain overflow-hidden`}>
-            <div className="absolute inset-0 flex items-end p-4">
-              <span className="text-[10px] font-mono uppercase tracking-widest text-ink-2/70 bg-white/40 backdrop-blur-sm px-2 py-0.5 rounded-full">
+            <div className="absolute inset-0 flex items-end p-4 gap-1.5">
+              <span className="text-[10px] font-mono uppercase tracking-widest text-ink-2/70 bg-card/40 backdrop-blur-sm px-2 py-0.5 rounded-full">
                 {paper.arxiv_id}
+              </span>
+              <span className="text-[10px] font-mono uppercase tracking-widest text-ink-2/70 bg-spark/10 border border-spark/20 px-2 py-0.5 rounded-full">
+                {sourceLabel}
               </span>
             </div>
             {/* 装饰性几何 */}

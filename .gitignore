@@ -41,3 +41,19 @@ next-env.d.ts
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
+
+# 历史 sudo 构建留下的 root 属主目录 (清理前临时挪开的)
+*root-owned*/
+*root2*/
+*root-owned2*/
+*root3*/
+*root4*/
+*root5*/
+*root6*/
+*root7*/
+*root8*/
+*root9*/
+*root10*/
+*root11*/
+*root12*/
+*root13*/

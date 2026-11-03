@@ -85,7 +85,7 @@ export default function EdgeSwipeHandler() {
       }}
     >
       <div
-        className="absolute top-1/2 -translate-y-1/2 left-2 w-8 h-8 rounded-full bg-white shadow-md flex items-center justify-center"
+        className="absolute top-1/2 -translate-y-1/2 left-2 w-8 h-8 rounded-full bg-card shadow-md flex items-center justify-center"
         style={{ opacity: pct }}
       >
         <span className="text-ink text-sm">←</span>

@@ -13,6 +13,7 @@ import {
   getReadingProgress,
 } from "@/lib/backend/db";
 import { processOne } from "@/lib/backend/ingest";
+import { trackUserEvent } from "@/lib/backend/userProfile";
 import InterpretationView from "@/components/InterpretationView";
 import PaperCard from "@/components/PaperCard";
 import { normalizeArxivId } from "@/lib/normalize";
@@ -32,6 +33,7 @@ function PaperDetailContent() {
   const [scrollPct, setScrollPct] = useState(0);
   const [finished, setFinished] = useState(false);
   const [reinterpretting, setReinterpreting] = useState(false);
+  const [shareMsg, setShareMsg] = useState<string | null>(null);
   const readSecondsRef = useRef(0);  // 用于累加
   const scrollPctRef = useRef(0);    // 最新的 scroll pct
   const maxScrollPctRef = useRef(0); // 最大阅读进度 (只增不减, 用于显示和存库)
@@ -53,6 +55,12 @@ function PaperDetailContent() {
         if (cancelled) return;
         setPaper(p);
         setError(null);
+        trackUserEvent({
+          event_type: "paper_open",
+          arxiv_id: p.arxiv_id,
+          source: p.source,
+          categories: p.categories,
+        }).catch(() => {});
         // 加载已有阅读进度
         try {
           const prog = await getReadingProgress(p.arxiv_id);
@@ -106,9 +114,21 @@ function PaperDetailContent() {
       if (isFav) {
         await removeFavorite(paper.arxiv_id);
         setIsFav(false);
+        trackUserEvent({
+          event_type: "favorite_remove",
+          arxiv_id: paper.arxiv_id,
+          source: paper.source,
+          categories: paper.categories,
+        }).catch(() => {});
       } else {
         await addFavorite(paper.arxiv_id);
         setIsFav(true);
+        trackUserEvent({
+          event_type: "favorite_add",
+          arxiv_id: paper.arxiv_id,
+          source: paper.source,
+          categories: paper.categories,
+        }).catch(() => {});
       }
     } catch (e) {
       console.error("toggleFavorite failed:", e);
@@ -127,6 +147,13 @@ function PaperDetailContent() {
       // 重新加载论文
       const updated = await fetchPaper(paper.arxiv_id);
       setPaper(updated);
+      trackUserEvent({
+        event_type: "reinterpret",
+        arxiv_id: updated.arxiv_id,
+        source: updated.source,
+        categories: updated.categories,
+        text_value: updated.status,
+      }).catch(() => {});
       setError(null);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "重新解读失败";
@@ -144,6 +171,56 @@ function PaperDetailContent() {
       }
     } finally {
       setReinterpreting(false);
+    }
+  }
+
+  /** 分享解读 (系统分享面板 / 剪贴板兜底) */
+  async function handleShare() {
+    if (!paper) return;
+    try {
+      const { buildShareText, shareText } = await import("@/lib/share");
+      const text = buildShareText(paper);
+      const res = await shareText(text, "纸读解读");
+      if (res !== "cancelled") {
+        trackUserEvent({
+          event_type: "paper_share",
+          arxiv_id: paper.arxiv_id,
+          source: paper.source,
+          categories: paper.categories,
+        }).catch(() => {});
+      }
+      if (res === "copied") {
+        setShareMsg("已复制到剪贴板");
+        setTimeout(() => setShareMsg(null), 3000);
+      }
+    } catch (e) {
+      setShareMsg(
+        "分享失败: " + (e instanceof Error ? e.message : String(e))
+      );
+      setTimeout(() => setShareMsg(null), 3000);
+    }
+  }
+
+  /** 在系统浏览器打开原文: arxiv 打开 abs 页, 其他来源打开原始链接 */
+  async function openArxivPage() {
+    if (!paper) return;
+    const isArxiv = paper.source === "arxiv";
+    const url = isArxiv
+      ? `https://arxiv.org/abs/${paper.arxiv_id}`
+      : paper.pdf_url;
+    try {
+      const { Capacitor } = await import("@capacitor/core");
+      if (Capacitor.isNativePlatform()) {
+        const { Browser } = await import("@capacitor/browser");
+        await Browser.open({ url });
+      } else {
+        window.open(url, "_blank", "noopener");
+      }
+    } catch (e) {
+      setShareMsg(
+        "打开失败: " + (e instanceof Error ? e.message : String(e))
+      );
+      setTimeout(() => setShareMsg(null), 3000);
     }
   }
 
@@ -197,12 +274,22 @@ function PaperDetailContent() {
 
     // 页面卸载时存一次 (用最大值)
     const saveBeforeUnload = () => {
+      const finishedNow = maxScrollPctRef.current >= 0.9;
       updateReadingProgress(
         paper.arxiv_id,
         maxScrollPctRef.current,
         readSecondsRef.current,
-        maxScrollPctRef.current >= 0.9
+        finishedNow
       ).catch(() => {});
+      if (finishedNow) {
+        trackUserEvent({
+          event_type: "paper_finish",
+          arxiv_id: paper.arxiv_id,
+          source: paper.source,
+          categories: paper.categories,
+          value: readSecondsRef.current,
+        }).catch(() => {});
+      }
     };
     window.addEventListener("beforeunload", saveBeforeUnload);
     // Capacitor App 切后台也存一次
@@ -222,7 +309,7 @@ function PaperDetailContent() {
   return (
     <main className="flex-1">
       {/* 顶部导航 */}
-      <div className="border-b border-line bg-white/60 backdrop-blur-sm sticky top-0 z-10">
+      <div className="border-b border-line sticky top-0 z-10 bg-card">
         <div className="max-w-3xl mx-auto px-6 md:px-8 py-4 flex items-center justify-between">
           <Link
             href="/"
@@ -294,7 +381,44 @@ function PaperDetailContent() {
             </p>
           </div>
         ) : (
-          <InterpretationView paper={paper} />
+          <>
+            {/* 原文 + 分享操作栏: arxiv 显示 PDF/arXiv 页, 其他来源显示原文链接 */}
+            <div className="flex flex-wrap items-center gap-2 mb-8">
+              {paper.source === "arxiv" ? (
+                <>
+                  <Link
+                    href={`/paper/pdf?id=${paper.arxiv_id}`}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-line bg-card text-ink text-xs font-medium hover:bg-paper-2 transition-colors"
+                  >
+                    📄 原文 PDF
+                  </Link>
+                  <button
+                    onClick={openArxivPage}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-line bg-card text-ink text-xs font-medium hover:bg-paper-2 transition-colors"
+                  >
+                    🔗 arXiv 页面
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={openArxivPage}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-line bg-card text-ink text-xs font-medium hover:bg-paper-2 transition-colors"
+                >
+                  🔗 原文链接
+                </button>
+              )}
+              <button
+                onClick={handleShare}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-spark text-white text-xs font-medium hover:bg-spark/90 transition-colors"
+              >
+                ↗ 分享解读
+              </button>
+              {shareMsg && (
+                <span className="text-xs text-mint">{shareMsg}</span>
+              )}
+            </div>
+            <InterpretationView paper={paper} />
+          </>
         )}
       </article>
 

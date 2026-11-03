@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* 深色模式: 基于 .dark class (由 ThemeProvider 挂到 <html>) */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --color-paper: #faf7f2;
   --color-paper-2: #f3ede2;
@@ -7,6 +10,9 @@
   --color-ink-2: #4a4642;
   --color-ink-3: #8a847c;
   --color-line: #e8e0d2;
+
+  /* 卡片/输入框表面 (亮色=白, 深色=暗灰) */
+  --color-card: #ffffff;
 
   /* 灵感: 活力橙 */
   --color-spark: #e85d04;
@@ -19,6 +25,16 @@
   /* 金句: 紫罗兰 */
   --color-violet-soft: #f0e8ff;
 
+  /* 警示红 (风险/受损): 底/边框/字, 三件套随主题切换 */
+  --color-red-soft: #fef2f2;
+  --color-red-line: #fecaca;
+  --color-red-ink: #b91c1c;
+
+  /* 琥珀 (时机): 底/边框/字 */
+  --color-amber-soft: #fffbeb;
+  --color-amber-line: #fde68a;
+  --color-amber-ink: #92400e;
+
   --font-serif: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC",
     "PingFang SC", serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
@@ -27,14 +43,49 @@
 }
 
 :root {
-  /* 强制亮色模式, 防止手机深色模式下浏览器自动反转未显式设色的文字 */
+  /* 默认亮色模式; 深色模式由 .dark 覆盖 (见下) */
   color-scheme: light;
   --background: #faf7f2;
   --foreground: #1a1815;
 }
 
+/* 深色模式调色板: 覆盖 @theme 变量 (Tailwind v4 工具类引用 var(--color-*),
+   未分层的 .dark 规则优先级高于 @layer theme 里的 :root) */
+.dark {
+  color-scheme: dark;
+  --background: #14120f;
+  --foreground: #e8e2d8;
+  --color-paper: #14120f;
+  --color-paper-2: #1e1b16;
+  --color-card: #1c1915;
+  --color-ink: #e8e2d8;
+  --color-ink-2: #b3ac9e;
+  --color-ink-3: #7d766b;
+  --color-line: #2c2822;
+  --color-spark: #ff8a3d;
+  --color-spark-soft: #3a2618;
+  --color-mint: #8fd0ae;
+  --color-mint-soft: #1e3428;
+  --color-violet-soft: #2e2740;
+
+  /* 警示红: 深色下暗红底 + 浅红字 */
+  --color-red-soft: #2a1717;
+  --color-red-line: #4a2525;
+  --color-red-ink: #f0a9a9;
+
+  /* 琥珀: 深色下暗琥珀底 + 浅琥珀字 */
+  --color-amber-soft: #2b2213;
+  --color-amber-line: #4a3b1d;
+  --color-amber-ink: #f0cf8a;
+}
+
 * {
   -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  /* 防止任何元素 (如长 URL / 长英文单词) 撑破视口导致页面左右滑动 */
+  overflow-x: hidden;
 }
 
 html,
@@ -47,6 +98,8 @@ body {
   font-family: var(--font-sans);
   font-feature-settings: "kern", "liga";
   -webkit-font-smoothing: antialiased;
+  /* 长单词/URL 允许在单词内断行, 避免水平溢出 */
+  overflow-wrap: break-word;
   -moz-osx-font-smoothing: grayscale;
 }
 
@@ -96,6 +149,37 @@ body {
 
 .paper-gradient-3 {
   background: linear-gradient(135deg, #fff2e6 0%, #ffd9b3 100%);
+}
+
+/* 深色模式的渐变变体 */
+.dark .paper-gradient {
+  background: linear-gradient(135deg, #2b2418 0%, #251e13 50%, #201a12 100%);
+}
+.dark .paper-gradient-2 {
+  background: linear-gradient(135deg, #1e3428 0%, #17281f 100%);
+}
+.dark .paper-gradient-3 {
+  background: linear-gradient(135deg, #3a2618 0%, #2a1c10 100%);
+}
+
+/* 深色模式滚动条 / 骨架屏 / 选区 */
+.dark ::-webkit-scrollbar-thumb {
+  background: #3a342b;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #4a4338;
+}
+.dark .skeleton {
+  background: linear-gradient(
+    90deg,
+    #241f18 25%,
+    #2e2820 50%,
+    #241f18 75%
+  );
+}
+.dark ::selection {
+  background: #4a3018;
+  color: #e8e2d8;
 }
 
 /* 微纹理 */

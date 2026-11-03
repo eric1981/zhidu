@@ -10,7 +10,7 @@ import {
   getPaper as dbGetPaper,
   initDb,
   countPapers,
-  countFavorites,
+  countFiltered,
   listUnread,
   listFinished,
   listReading,
@@ -41,26 +41,35 @@ export async function fetchPapers(
     console.warn("[api] initDb failed, returning empty:", e);
     return { items: [], total: 0, limit, offset };
   }
-  const items = await listPapers({
-    // 收藏时返回所有状态 (pending/processing/failed/done), 其他情况只看 done
-    status: opts.onlyFavorites ? null : "done",
-    limit,
-    offset,
-    random: false,
-    search: opts.search,
-    category: opts.category,
-    onlyFavorites: opts.onlyFavorites,
-  });
-  // 有筛选时无法用 countPapers 精确计数: 收藏夹用 countFavorites, 搜索退化为当前页条数
-  let total: number;
-  if (opts.search) {
-    total = items.length;
-  } else if (opts.onlyFavorites) {
-    total = await countFavorites();
-  } else {
-    total = await countPapers("done");
+  try {
+    const items = await listPapers({
+      // 收藏时返回所有状态 (pending/processing/failed/done), 其他情况只看 done
+      status: opts.onlyFavorites ? null : "done",
+      limit,
+      offset,
+      random: false,
+      search: opts.search,
+      category: opts.category,
+      onlyFavorites: opts.onlyFavorites,
+    });
+    // 精确计数: 有筛选 (搜索/收藏/类别) 时用 countFiltered 统计完整 WHERE 条件,
+    // 否则直接用已解读总数. 修复"搜索时共 N 篇只算当前页"的问题.
+    let total: number;
+    if (opts.search || opts.category || opts.onlyFavorites) {
+      total = await countFiltered({
+        status: opts.onlyFavorites ? null : "done",
+        search: opts.search,
+        category: opts.category,
+        onlyFavorites: opts.onlyFavorites,
+      });
+    } else {
+      total = await countPapers("done");
+    }
+    return { items, total, limit, offset };
+  } catch (e) {
+    console.warn("[api] database query failed, returning empty:", e);
+    return { items: [], total: 0, limit, offset };
   }
-  return { items, total, limit, offset };
 }
 
 /** 获取单篇论文 */
@@ -74,34 +83,68 @@ export async function fetchPaper(arxivId: string): Promise<Paper> {
 }
 
 /** 获取未读的已解读论文 (没有 reading_progress 记录) */
-export async function fetchUnread(limit: number, random = false): Promise<Paper[]> {
-  return listUnread(limit, random);
+export async function fetchUnread(
+  limit: number,
+  random = false,
+  exclude: string[] = []
+): Promise<Paper[]> {
+  try {
+    return await listUnread(limit, random, exclude);
+  } catch (e) {
+    console.warn("[api] fetchUnread failed, returning empty:", e);
+    return [];
+  }
 }
 
 /** 获取已读完的论文 */
 export async function fetchFinished(limit: number, offset = 0): Promise<Paper[]> {
-  return listFinished(limit, offset);
+  try {
+    return await listFinished(limit, offset);
+  } catch (e) {
+    console.warn("[api] fetchFinished failed, returning empty:", e);
+    return [];
+  }
 }
 
 /** 获取在读（未读完）的论文 */
 export async function fetchReading(limit: number, offset = 0): Promise<Paper[]> {
-  return listReading(limit, offset);
+  try {
+    return await listReading(limit, offset);
+  } catch (e) {
+    console.warn("[api] fetchReading failed, returning empty:", e);
+    return [];
+  }
 }
 
 /** 未读论文总数 (推荐 tab 用) */
 export async function fetchUnreadCount(): Promise<number> {
-  await initDb().catch(() => {});
-  return countUnread();
+  try {
+    await initDb();
+    return await countUnread();
+  } catch (e) {
+    console.warn("[api] fetchUnreadCount failed, returning zero:", e);
+    return 0;
+  }
 }
 
 /** 已读完论文总数 (已读 tab 用) */
 export async function fetchFinishedCount(): Promise<number> {
-  await initDb().catch(() => {});
-  return countFinished();
+  try {
+    await initDb();
+    return await countFinished();
+  } catch (e) {
+    console.warn("[api] fetchFinishedCount failed, returning zero:", e);
+    return 0;
+  }
 }
 
 /** 在读论文总数 (在读 tab 用) */
 export async function fetchReadingCount(): Promise<number> {
-  await initDb().catch(() => {});
-  return countReading();
+  try {
+    await initDb();
+    return await countReading();
+  } catch (e) {
+    console.warn("[api] fetchReadingCount failed, returning zero:", e);
+    return 0;
+  }
 }

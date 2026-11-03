@@ -4,7 +4,6 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import PaperCard from "@/components/PaperCard";
-import LoadMore from "@/components/LoadMore";
 import {
   fetchUnread,
   fetchFinished,
@@ -17,6 +16,7 @@ import {
 import { hasApiKey } from "@/lib/backend/config";
 import { initDb } from "@/lib/backend/db";
 import { cmdAuto } from "@/lib/backend/ingest";
+import { trackUserEvent } from "@/lib/backend/userProfile";
 import type { Paper } from "@/lib/types";
 
 const INITIAL_PAGE_SIZE = 12;
@@ -43,20 +43,44 @@ export default function HomePage() {
   const pullStartY = useRef<number | null>(null);
   const pullDistRef = useRef(0);
   const refreshingRef = useRef(false);
+  // 分页: offset (非随机 tab 用) + 已展示 id (推荐随机 tab 去重用)
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [noMore, setNoMore] = useState(false);
+  const offsetRef = useRef(0);
+  const shownIdsRef = useRef<string[]>([]);
   // 用于恢复信息流滚动位置: 点击进详情前存到 sessionStorage
   const scrollYRef = useRef(0);
   const restoredRef = useRef(false);
 
   const loadPapers = useCallback(async () => {
     try {
+      // 重置分页状态 (tab/搜索/收藏切换时从头加载)
+      offsetRef.current = 0;
+      shownIdsRef.current = [];
+      setNoMore(false);
+      setLoadMoreError(null);
+      // 搜索优先: 有搜索词时全局搜索整个论文库 (不受 tab 限制),
+      // 总数由 countFiltered 精确统计
+      if (searchQuery) {
+        const data = await fetchPapers(INITIAL_PAGE_SIZE, 0, {
+          search: searchQuery,
+          onlyFavorites,
+        });
+        setPapers(data.items);
+        setTotal(data.total);
+        offsetRef.current = data.items.length;
+        setError(null);
+        return;
+      }
       // 我的收藏: 优先查收藏的论文, 忽略 tab
       if (onlyFavorites) {
         const data = await fetchPapers(INITIAL_PAGE_SIZE, 0, {
           onlyFavorites: true,
-          search: searchQuery || undefined,
         });
         setPapers(data.items);
         setTotal(data.total);
+        offsetRef.current = data.items.length;
         setError(null);
         return;
       }
@@ -67,6 +91,8 @@ export default function HomePage() {
         ]);
         setPapers(items);
         setTotal(n);
+        // 记录首屏已展示的 id, 加载更多时排除, 避免随机推荐重复
+        shownIdsRef.current = items.map((p) => p.arxiv_id);
       } else if (feedTab === "reading") {
         const [items, n] = await Promise.all([
           fetchReading(INITIAL_PAGE_SIZE),
@@ -74,6 +100,7 @@ export default function HomePage() {
         ]);
         setPapers(items);
         setTotal(n);
+        offsetRef.current = items.length;
       } else if (feedTab === "finished") {
         const [items, n] = await Promise.all([
           fetchFinished(INITIAL_PAGE_SIZE),
@@ -81,6 +108,7 @@ export default function HomePage() {
         ]);
         setPapers(items);
         setTotal(n);
+        offsetRef.current = items.length;
       }
       setError(null);
     } catch (e) {
@@ -88,14 +116,76 @@ export default function HomePage() {
     }
   }, [searchQuery, onlyFavorites, feedTab]);
 
+  /** 加载下一页 (追加到列表尾部) */
+  const loadMore = useCallback(async () => {
+    if (loadingMore || refreshingRef.current) return;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      let items: Paper[] = [];
+      if (searchQuery) {
+        // 搜索分页: 全局搜索 + 可选收藏限制
+        const data = await fetchPapers(INITIAL_PAGE_SIZE, offsetRef.current, {
+          search: searchQuery,
+          onlyFavorites,
+        });
+        items = data.items;
+      } else if (onlyFavorites) {
+        const data = await fetchPapers(INITIAL_PAGE_SIZE, offsetRef.current, {
+          onlyFavorites: true,
+        });
+        items = data.items;
+      } else if (feedTab === "recommend") {
+        // 随机推荐: 排除已展示的, 避免重复
+        items = await fetchUnread(INITIAL_PAGE_SIZE, true, shownIdsRef.current);
+      } else if (feedTab === "reading") {
+        items = await fetchReading(INITIAL_PAGE_SIZE, offsetRef.current);
+      } else if (feedTab === "finished") {
+        items = await fetchFinished(INITIAL_PAGE_SIZE, offsetRef.current);
+      }
+      if (items.length === 0) {
+        setNoMore(true);
+        return;
+      }
+      setPapers((prev) => [...prev, ...items]);
+      shownIdsRef.current.push(...items.map((p) => p.arxiv_id));
+      offsetRef.current += items.length;
+    } catch (e) {
+      setLoadMoreError(e instanceof Error ? e.message : "加载更多失败");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, searchQuery, onlyFavorites, feedTab]);
+
+  const submitSearch = useCallback(() => {
+    const value = searchInput.trim();
+    setSearchQuery(value);
+    if (value) {
+      trackUserEvent({ event_type: "search", text_value: value }).catch(() => {
+        // 行为学习失败不影响搜索
+      });
+    }
+  }, [searchInput]);
+
   const handleRefresh = useCallback(async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
     setRefreshing(true);
     setRefreshLog("→ 拉取最新论文并解读...");
     try {
-      const r = await cmdAuto();
+      // 手动触发: forceFetch=true 绕过 30 分钟抓取间隔, 立刻能拉到 (含 HN)
+      const r = await cmdAuto(true);
       const ok = r.after - r.before;
+      const srcLabel = (r.source || "")
+        .split("+")
+        .map((s) =>
+          s === "hackernews" ? "Hacker News" : s === "arxiv" ? "arXiv" : s
+        )
+        .join(" + ");
+      const srcHint = r.source ? ` · 来源 ${srcLabel}` : "";
+      const skippedHint = r.fetchSkippedReason
+        ? ` · 抓取跳过(${r.fetchSkippedReason})`
+        : "";
       if (r.failedCount > 0 && ok === 0) {
         setRefreshLog(
           `✗ 全部失败 (${r.failedCount} 篇): ${r.errors[0] || "未知"}`
@@ -103,7 +193,7 @@ export default function HomePage() {
       } else {
         const hint = r.failedCount > 0 ? ` (失败 ${r.failedCount} 篇)` : "";
         setRefreshLog(
-          `✓ 完成: 已解读 ${r.before} → ${r.after} (新增 ${ok} 篇${hint})`
+          `✓ 完成: 已解读 ${r.before} → ${r.after} (新增 ${ok} 篇${hint}${srcHint}${skippedHint})`
         );
       }
       await loadPapers();
@@ -305,14 +395,20 @@ export default function HomePage() {
               className={`px-4 py-2 rounded-full text-xs font-medium transition-colors ${
                 onlyFavorites
                   ? "bg-spark text-white"
-                  : "border border-line bg-white text-ink-2 hover:bg-paper-2"
+                  : "border border-line bg-card text-ink-2 hover:bg-paper-2"
               }`}
             >
               {onlyFavorites ? "★ 我的收藏" : "☆ 我的收藏"}
             </button>
             <Link
+              href="/brief"
+              className="px-4 py-2 rounded-full border border-line bg-card text-ink-2 text-xs font-medium hover:bg-paper-2 transition-colors"
+            >
+              📅 今日
+            </Link>
+            <Link
               href="/settings"
-              className="px-4 py-2 rounded-full border border-line bg-white text-ink-2 text-xs font-medium hover:bg-paper-2 transition-colors"
+              className="px-4 py-2 rounded-full border border-line bg-card text-ink-2 text-xs font-medium hover:bg-paper-2 transition-colors"
             >
               设置
             </Link>
@@ -350,14 +446,14 @@ export default function HomePage() {
               onChange={(e) => setSearchInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  setSearchQuery(searchInput.trim());
+                  submitSearch();
                 }
               }}
               placeholder="搜索标题 / 摘要 / 解读..."
-              className="flex-1 px-4 py-2 rounded-lg border border-line bg-white text-ink text-sm focus:outline-none focus:border-spark"
+              className="flex-1 px-4 py-2 rounded-lg border border-line bg-card text-ink text-sm focus:outline-none focus:border-spark"
             />
             <button
-              onClick={() => setSearchQuery(searchInput.trim())}
+              onClick={submitSearch}
               className="px-4 py-2 rounded-lg bg-ink text-paper text-xs font-medium hover:bg-ink-2 transition-colors"
             >
               搜索
@@ -369,7 +465,7 @@ export default function HomePage() {
                   setSearchInput("");
                   setOnlyFavorites(false);
                 }}
-                className="px-3 py-2 rounded-lg border border-line bg-white text-ink-2 text-xs hover:bg-paper-2 transition-colors"
+                className="px-3 py-2 rounded-lg border border-line bg-card text-ink-2 text-xs hover:bg-paper-2 transition-colors"
               >
                 清除
               </button>
@@ -423,7 +519,7 @@ export default function HomePage() {
               </button>
               <Link
                 href="/settings"
-                className="inline-block px-4 py-2 rounded-full border border-line bg-white text-ink text-xs font-medium hover:bg-paper-2 transition-colors"
+                className="inline-block px-4 py-2 rounded-full border border-line bg-card text-ink text-xs font-medium hover:bg-paper-2 transition-colors"
               >
                 前往设置 →
               </Link>
@@ -438,7 +534,27 @@ export default function HomePage() {
                 </div>
               ))}
             </div>
-            {false && <LoadMore initialIds={papers.map((p) => p.arxiv_id)} />}
+
+            {/* 分页加载更多 */}
+            {papers.length > 0 &&
+              (noMore || papers.length >= total ? (
+                <div className="text-center py-10 text-xs text-ink-3 font-mono tracking-widest">
+                  — 没有更多了 —
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-2 py-10">
+                  {loadMoreError && (
+                    <p className="text-xs text-red-500">{loadMoreError}</p>
+                  )}
+                  <button
+                    onClick={loadMore}
+                    disabled={loadingMore}
+                    className="px-6 py-2.5 rounded-full bg-ink text-paper text-sm font-medium hover:bg-ink-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {loadingMore ? "加载中..." : "加载更多"}
+                  </button>
+                </div>
+              ))}
           </>
         )}
       </section>
